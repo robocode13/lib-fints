@@ -10,7 +10,7 @@ import { EndDialogInteraction } from './interactions/endDialogInteraction.js';
 import { InitDialogInteraction } from './interactions/initDialogInteraction.js';
 import { CustomerMessage, CustomerOrderMessage, type Message } from './message.js';
 import { PARTED, type PartedSegment } from './partedSegment.js';
-import type { SegmentWithContinuationMark } from './segment.js';
+import type { Segment, SegmentWithContinuationMark } from './segment.js';
 import { decode } from './segment.js';
 import { HKEND } from './segments/HKEND.js';
 import { HKTAN, type HKTANSegment } from './segments/HKTAN.js';
@@ -36,6 +36,13 @@ export class Dialog {
 	isInitialized = false;
 	hasEnded = false;
 	httpClient: HttpClient;
+
+	/**
+	 * Response segments of a multi-part result received before the bank interrupted the
+	 * collection with a request for approval. They belong to the result that follows the
+	 * approval and are put back in front of it.
+	 */
+	private pendingPortions: Segment[] = [];
 
 	constructor(
 		public config: FinTSConfig,
@@ -179,7 +186,34 @@ export class Dialog {
 			responseMessage,
 			this.currentInteraction,
 		);
-		return this.currentInteraction.handleClientResponse(decidingMessage ?? responseMessage);
+		const result = decidingMessage ?? responseMessage;
+		this.restorePendingPortions(result);
+		return this.currentInteraction.handleClientResponse(result);
+	}
+
+	/**
+	 * Puts the portions kept across an approval back in front of the result that follows
+	 * it. While the bank still asks for approval they are kept; an error discards them,
+	 * as the result will not be a complete one.
+	 */
+	private restorePendingPortions(result: Message): void {
+		const interaction = this.currentInteraction;
+		if (this.pendingPortions.length === 0 || this.asksForApproval(result)) {
+			return;
+		}
+
+		if (
+			interaction instanceof CustomerOrderInteraction &&
+			result.getHighestReturnCode() < FIRST_ERROR_CODE
+		) {
+			const segId = interaction.responseSegId;
+			const first = result.segments.findIndex((segment) => segment.header.segId === segId);
+			const trailer = result.segments.findIndex((segment) => segment.header.segId === HNHBS.Id);
+			const index = first >= 0 ? first : trailer >= 0 ? trailer : result.segments.length;
+			result.segments.splice(index, 0, ...this.pendingPortions);
+		}
+
+		this.pendingPortions = [];
 	}
 
 	private createCurrentCustomerMessage(): CustomerMessage {
@@ -372,6 +406,15 @@ export class Dialog {
 			// A follow-up that is an error or asks for an approval instead of delivering data
 			// must not be hidden behind the portions received so far: it decides the result.
 			if (this.interruptsContinuation(nextResponseMessage)) {
+				if (this.asksForApproval(nextResponseMessage)) {
+					// What was collected so far belongs to the result after the approval
+					this.pendingPortions.push(
+						...(continuesAfterTan
+							? callersMessage.segments.filter((s) => s.header.segId === interaction.responseSegId)
+							: []),
+						...rawPortions.map((raw) => decode(raw)),
+					);
+				}
 				return nextResponseMessage;
 			}
 
@@ -423,10 +466,11 @@ export class Dialog {
 	}
 
 	private interruptsContinuation(response: Message): boolean {
-		return (
-			response.getHighestReturnCode() >= FIRST_ERROR_CODE ||
-			APPROVAL_REQUEST_CODES.some((code) => response.hasReturnCode(code))
-		);
+		return response.getHighestReturnCode() >= FIRST_ERROR_CODE || this.asksForApproval(response);
+	}
+
+	private asksForApproval(response: Message): boolean {
+		return APPROVAL_REQUEST_CODES.some((code) => response.hasReturnCode(code));
 	}
 
 	private checkEnded(response: ClientResponse) {

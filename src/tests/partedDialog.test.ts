@@ -214,4 +214,35 @@ describe('dialog with a response spread over several messages (3040)', () => {
 		expect(sent.map((m) => m.trailerMsgNr)).toEqual([1, 2, 3, 4]);
 		expect(sent.map((m) => m.hasContinuation)).toEqual([false, false, true, false]);
 	});
+
+	it('keeps the parts received before a follow-up needed approval (#53)', async () => {
+		bankAnswers(
+			bankMessage(MORE_DATA, hicaz('<Doc>one</Doc>')),
+			bankMessage(APPROVAL),
+			bankTanMessage(DONE, hicaz('<Doc>two</Doc>')),
+			bankMessage(DONE),
+		);
+
+		const first = (await dialog.start()).get(HKCAZ.Id);
+		expect(first?.requiresTan).toBe(true);
+
+		const responses = await dialog.continue('ORDERREF1', '123456');
+
+		expect(responses.get(HKCAZ.Id)?.success).toBe(true);
+		expect(order.documents).toEqual(['<Doc>one</Doc>', '<Doc>two</Doc>']);
+	});
+
+	it('does not carry parts over into a later failure (#53)', async () => {
+		bankAnswers(
+			bankMessage(MORE_DATA, hicaz('<Doc>one</Doc>')),
+			bankMessage(APPROVAL),
+			bankTanMessage("HIRMG:3:2+9800::Dialog abgebrochen.'"),
+		);
+
+		await dialog.start();
+		const responses = await dialog.continue('ORDERREF1', '123456');
+
+		expect(responses.get(HKCAZ.Id)?.success).toBe(false);
+		expect(order.documents).toEqual([]);
+	});
 });
