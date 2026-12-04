@@ -18,6 +18,15 @@ import { HNHBK, type HNHBKSegment } from './segments/HNHBK.js';
 import { HNHBS, type HNHBSSegment } from './segments/HNHBS.js';
 import { getSegmentDefinition } from './segments/registry.js';
 
+/** Return codes from this one on are errors (FinTS: 9xxx). */
+const FIRST_ERROR_CODE = 9000;
+
+/** Return codes by which the bank asks for a security approval: TAN needed (0030), decoupled approval pending or required (3955-3957). */
+const APPROVAL_REQUEST_CODES = [30, 3955, 3956, 3957];
+
+/** Return codes that end the dialog: dialog ended (0100), whole message rejected (9000), dialog aborted (9800). */
+const DIALOG_END_CODES = [100, 9000, 9800];
+
 export class Dialog {
 	dialogId: string = '0';
 	lastMessageNumber = 0;
@@ -65,15 +74,7 @@ export class Dialog {
 
 		do {
 			const message = this.createCurrentCustomerMessage();
-			const responseMessage = await this.httpClient.sendMessage(message);
-			const decidingMessage = await this.handlePartedMessages(
-				message,
-				responseMessage,
-				this.currentInteraction,
-			);
-			clientResponse = this.currentInteraction.handleClientResponse(
-				decidingMessage ?? responseMessage,
-			);
+			clientResponse = await this.sendAndHandle(message);
 			this.checkEnded(clientResponse);
 			this.dialogId = clientResponse.dialogId;
 			this.responses.set(this.currentInteraction.segId, clientResponse);
@@ -120,15 +121,7 @@ export class Dialog {
 			const message = isFirstMessage
 				? this.createCurrentTanMessage(tanOrderReference, tan)
 				: this.createCurrentCustomerMessage();
-			const responseMessage = await this.httpClient.sendMessage(message);
-			const decidingMessage = await this.handlePartedMessages(
-				message,
-				responseMessage,
-				this.currentInteraction,
-			);
-			clientResponse = this.currentInteraction.handleClientResponse(
-				decidingMessage ?? responseMessage,
-			);
+			clientResponse = await this.sendAndHandle(message);
 			this.checkEnded(clientResponse);
 			this.dialogId = clientResponse.dialogId;
 			this.responses.set(this.currentInteraction.segId, clientResponse);
@@ -173,6 +166,20 @@ export class Dialog {
 		}
 
 		this.interactions.splice(this.interactions.length - 1, 0, interaction);
+	}
+
+	/**
+	 * Sends a message, collects a response the bank spreads over several messages and
+	 * lets the current interaction turn the result into a client response.
+	 */
+	private async sendAndHandle(message: CustomerMessage): Promise<ClientResponse> {
+		const responseMessage = await this.httpClient.sendMessage(message);
+		const decidingMessage = await this.handlePartedMessages(
+			message,
+			responseMessage,
+			this.currentInteraction,
+		);
+		return this.currentInteraction.handleClientResponse(decidingMessage ?? responseMessage);
 	}
 
 	private createCurrentCustomerMessage(): CustomerMessage {
@@ -324,11 +331,13 @@ export class Dialog {
 			return undefined;
 		}
 
+		// After a TAN message the order is built fresh and already carries its number; in every
+		// other case the message was sent once and each repetition needs the next number.
 		let requestMessage = message;
+		let needsNewNumber = true;
 		if (continuesAfterTan) {
 			requestMessage = this.createCurrentCustomerMessage();
-			// The loop below numbers the message itself, right before it is sent
-			this.lastMessageNumber--;
+			needsNewNumber = false;
 		}
 
 		// The message the caller holds — every portion has to end up in THIS one, not in
@@ -354,17 +363,10 @@ export class Dialog {
 			}
 
 			segmentWithContinuation.continuationMark = answer.params[0];
-			const hnhbkSegment = requestMessage.findSegment<HNHBKSegment>(HNHBK.Id);
-			if (!hnhbkSegment) {
-				throw new Error('HNHBK segment not found in message');
+			if (needsNewNumber) {
+				this.renumber(requestMessage);
 			}
-			const hnhbsSegment = requestMessage.findSegment<HNHBSSegment>(HNHBS.Id);
-			if (!hnhbsSegment) {
-				throw new Error('HNHBS segment not found in message');
-			}
-			// The message number in the end segment must match the one in the header
-			hnhbkSegment.msgNr = ++this.lastMessageNumber;
-			hnhbsSegment.msgNr = hnhbkSegment.msgNr;
+			needsNewNumber = true;
 			const nextResponseMessage = await this.httpClient.sendMessage(requestMessage);
 
 			// A follow-up that is an error or asks for an approval instead of delivering data
@@ -396,6 +398,20 @@ export class Dialog {
 		return undefined;
 	}
 
+	private renumber(message: CustomerMessage): void {
+		const hnhbkSegment = message.findSegment<HNHBKSegment>(HNHBK.Id);
+		if (!hnhbkSegment) {
+			throw new Error('HNHBK segment not found in message');
+		}
+		const hnhbsSegment = message.findSegment<HNHBSSegment>(HNHBS.Id);
+		if (!hnhbsSegment) {
+			throw new Error('HNHBS segment not found in message');
+		}
+		// The message number in the end segment must match the one in the header
+		hnhbkSegment.msgNr = ++this.lastMessageNumber;
+		hnhbsSegment.msgNr = hnhbkSegment.msgNr;
+	}
+
 	/** Position behind the last segment with the given id, or before the closing HNHBS. */
 	private indexAfterLastSegment(message: Message, segId: string): number {
 		const last = message.segments.map((s) => s.header.segId).lastIndexOf(segId);
@@ -408,20 +424,13 @@ export class Dialog {
 
 	private interruptsContinuation(response: Message): boolean {
 		return (
-			response.getHighestReturnCode() >= 9000 ||
-			response.hasReturnCode(30) ||
-			response.hasReturnCode(3955) ||
-			response.hasReturnCode(3956) ||
-			response.hasReturnCode(3957)
+			response.getHighestReturnCode() >= FIRST_ERROR_CODE ||
+			APPROVAL_REQUEST_CODES.some((code) => response.hasReturnCode(code))
 		);
 	}
 
 	private checkEnded(response: ClientResponse) {
-		if (
-			response.bankAnswers.some((answer) => answer.code === 100) ||
-			response.bankAnswers.some((answer) => answer.code === 9000) ||
-			response.bankAnswers.some((answer) => answer.code === 9800)
-		) {
+		if (response.bankAnswers.some((answer) => DIALOG_END_CODES.includes(answer.code))) {
 			this.hasEnded = true;
 		}
 	}
