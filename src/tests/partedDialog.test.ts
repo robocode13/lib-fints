@@ -140,4 +140,50 @@ describe('dialog with a response spread over several messages (3040)', () => {
 		expect(orderMessages.map((m) => m.trailerMsgNr)).toEqual([1, 2, 3]);
 		expect(order.documents).toEqual(['<Doc>one</Doc>', '<Doc>two</Doc>', '<Doc>three</Doc>']);
 	});
+
+	it('fails the order when a follow-up part is answered with an error (#53)', async () => {
+		bankAnswers(
+			bankMessage(MORE_DATA, hicaz('<Doc>one</Doc>')),
+			bankMessage(
+				"HIRMG:3:2+9050::Die Nachricht enthielt Fehler.'HIRMS:4:2:5+9010::Verarbeitung nicht moeglich.'",
+			),
+		);
+
+		const responses = await dialog.start();
+		const response = responses.get(HKCAZ.Id);
+
+		expect(response?.success).toBe(false);
+		expect(response?.bankAnswers.map((a) => a.code)).toContain(9010);
+		expect(order.documents).toEqual([]);
+	});
+
+	it('ends the dialog without HKEND when a follow-up part aborts it (#53)', async () => {
+		bankAnswers(
+			bankMessage(MORE_DATA, hicaz('<Doc>one</Doc>')),
+			bankMessage("HIRMG:3:2+9800::Dialog abgebrochen.'"),
+		);
+
+		const responses = await dialog.start();
+
+		expect(responses.get(HKCAZ.Id)?.success).toBe(false);
+		expect(responses.get(HKCAZ.Id)?.bankAnswers.map((a) => a.code)).toContain(9800);
+		expect(dialog.hasEnded).toBe(true);
+		expect(sent).toHaveLength(2);
+	});
+
+	it('surfaces an approval request on a follow-up part as requiresTan (#53)', async () => {
+		bankAnswers(
+			bankMessage(MORE_DATA, hicaz('<Doc>one</Doc>')),
+			bankMessage(
+				"HIRMG:3:2+0010::Entgegengenommen.'HIRMS:4:2:5+3955::Sicherheitsfreigabe erforderlich.'HITAN:5:7:5+4++ORDERREF1+Bitte in der App freigeben'",
+			),
+		);
+
+		const responses = await dialog.start();
+		const response = responses.get(HKCAZ.Id);
+
+		expect(response?.requiresTan).toBe(true);
+		expect(response?.tanReference).toBe('ORDERREF1');
+		expect(sent).toHaveLength(2);
+	});
 });

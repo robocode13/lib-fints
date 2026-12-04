@@ -65,8 +65,14 @@ export class Dialog {
 		do {
 			const message = this.createCurrentCustomerMessage();
 			const responseMessage = await this.httpClient.sendMessage(message);
-			await this.handlePartedMessages(message, responseMessage, this.currentInteraction);
-			clientResponse = this.currentInteraction.handleClientResponse(responseMessage);
+			const decidingMessage = await this.handlePartedMessages(
+				message,
+				responseMessage,
+				this.currentInteraction,
+			);
+			clientResponse = this.currentInteraction.handleClientResponse(
+				decidingMessage ?? responseMessage,
+			);
 			this.checkEnded(clientResponse);
 			this.dialogId = clientResponse.dialogId;
 			this.responses.set(this.currentInteraction.segId, clientResponse);
@@ -114,8 +120,14 @@ export class Dialog {
 				? this.createCurrentTanMessage(tanOrderReference, tan)
 				: this.createCurrentCustomerMessage();
 			const responseMessage = await this.httpClient.sendMessage(message);
-			await this.handlePartedMessages(message, responseMessage, this.currentInteraction);
-			clientResponse = this.currentInteraction.handleClientResponse(responseMessage);
+			const decidingMessage = await this.handlePartedMessages(
+				message,
+				responseMessage,
+				this.currentInteraction,
+			);
+			clientResponse = this.currentInteraction.handleClientResponse(
+				decidingMessage ?? responseMessage,
+			);
 			this.checkEnded(clientResponse);
 			this.dialogId = clientResponse.dialogId;
 			this.responses.set(this.currentInteraction.segId, clientResponse);
@@ -278,19 +290,22 @@ export class Dialog {
 	 * response message the caller holds. Combining their payloads needs to know what the
 	 * payload means — one MT940 stream continues, a list of CAMT documents is appended —
 	 * so that step belongs to the interaction, which does it via `findAllSegments`.
+	 *
+	 * Returns the follow-up response that interrupted the collection (an error or a
+	 * request for approval), if any. It replaces the collected response as the result.
 	 */
 	private async handlePartedMessages(
 		message: CustomerMessage,
 		responseMessage: Message,
 		interaction: CustomerInteraction,
-	) {
+	): Promise<Message | undefined> {
 		// ALL of them, not just the first: one bank message may well carry several
 		// response segments. Taking only the first left the rest sitting in the tree as
 		// PARTED, where `findAllSegments` cannot see them — lost without a trace.
 		const partedSegments = responseMessage.findAllSegments<PartedSegment>(PARTED.Id);
 
 		if (partedSegments.length === 0) {
-			return;
+			return undefined;
 		}
 
 		// The message the caller holds — every portion has to end up in THIS one, not in
@@ -328,6 +343,13 @@ export class Dialog {
 			hnhbkSegment.msgNr = ++this.lastMessageNumber;
 			hnhbsSegment.msgNr = hnhbkSegment.msgNr;
 			const nextResponseMessage = await this.httpClient.sendMessage(message);
+
+			// A follow-up that is an error or asks for an approval instead of delivering data
+			// must not be hidden behind the portions received so far: it decides the result.
+			if (this.interruptsContinuation(nextResponseMessage)) {
+				return nextResponseMessage;
+			}
+
 			rawPortions.push(
 				...nextResponseMessage
 					.findAllSegments<PartedSegment>(PARTED.Id)
@@ -345,12 +367,24 @@ export class Dialog {
 		);
 		withoutPlaceholders.splice(index, 0, ...rawPortions.map((raw) => decode(raw)));
 		callersMessage.segments = withoutPlaceholders;
+		return undefined;
+	}
+
+	private interruptsContinuation(response: Message): boolean {
+		return (
+			response.getHighestReturnCode() >= 9000 ||
+			response.hasReturnCode(30) ||
+			response.hasReturnCode(3955) ||
+			response.hasReturnCode(3956) ||
+			response.hasReturnCode(3957)
+		);
 	}
 
 	private checkEnded(response: ClientResponse) {
 		if (
 			response.bankAnswers.some((answer) => answer.code === 100) ||
-			response.bankAnswers.some((answer) => answer.code === 9000)
+			response.bankAnswers.some((answer) => answer.code === 9000) ||
+			response.bankAnswers.some((answer) => answer.code === 9800)
 		) {
 			this.hasEnded = true;
 		}
