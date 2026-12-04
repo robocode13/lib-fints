@@ -16,6 +16,7 @@ import { HKEND } from './segments/HKEND.js';
 import { HKTAN, type HKTANSegment } from './segments/HKTAN.js';
 import { HNHBK, type HNHBKSegment } from './segments/HNHBK.js';
 import { HNHBS, type HNHBSSegment } from './segments/HNHBS.js';
+import { getSegmentDefinition } from './segments/registry.js';
 
 export class Dialog {
 	dialogId: string = '0';
@@ -304,8 +305,30 @@ export class Dialog {
 		// PARTED, where `findAllSegments` cannot see them — lost without a trace.
 		const partedSegments = responseMessage.findAllSegments<PartedSegment>(PARTED.Id);
 
-		if (partedSegments.length === 0) {
+		// The response to a TAN message (decoupled approval, TAN entry) is decoded without
+		// placeholders, because that message does not carry the order. If the bank delivers
+		// the result of the approved order in parts, the first part sits there as a regular
+		// segment and the order is repeated with the continuation mark in a message of its own.
+		const continuesAfterTan =
+			partedSegments.length === 0 &&
+			interaction instanceof CustomerOrderInteraction &&
+			!(message instanceof CustomerOrderMessage) &&
+			// without a continuation mark in the order segment, repeating it would change nothing
+			(getSegmentDefinition(interaction.segId)?.elements.some(
+				(element) => element.name === 'continuationMark',
+			) ??
+				false) &&
+			responseMessage.hasReturnCode(3040);
+
+		if (partedSegments.length === 0 && !continuesAfterTan) {
 			return undefined;
+		}
+
+		let requestMessage = message;
+		if (continuesAfterTan) {
+			requestMessage = this.createCurrentCustomerMessage();
+			// The loop below numbers the message itself, right before it is sent
+			this.lastMessageNumber--;
 		}
 
 		// The message the caller holds — every portion has to end up in THIS one, not in
@@ -315,7 +338,7 @@ export class Dialog {
 
 		while (responseMessage.hasReturnCode(3040)) {
 			const answers = responseMessage.getBankAnswers();
-			const segmentWithContinuation = message.segments.find(
+			const segmentWithContinuation = requestMessage.segments.find(
 				(s) => s.header.segId === interaction.segId,
 			) as SegmentWithContinuationMark;
 			if (!segmentWithContinuation) {
@@ -331,18 +354,18 @@ export class Dialog {
 			}
 
 			segmentWithContinuation.continuationMark = answer.params[0];
-			const hnhbkSegment = message.findSegment<HNHBKSegment>(HNHBK.Id);
+			const hnhbkSegment = requestMessage.findSegment<HNHBKSegment>(HNHBK.Id);
 			if (!hnhbkSegment) {
 				throw new Error('HNHBK segment not found in message');
 			}
-			const hnhbsSegment = message.findSegment<HNHBSSegment>(HNHBS.Id);
+			const hnhbsSegment = requestMessage.findSegment<HNHBSSegment>(HNHBS.Id);
 			if (!hnhbsSegment) {
 				throw new Error('HNHBS segment not found in message');
 			}
 			// The message number in the end segment must match the one in the header
 			hnhbkSegment.msgNr = ++this.lastMessageNumber;
 			hnhbsSegment.msgNr = hnhbkSegment.msgNr;
-			const nextResponseMessage = await this.httpClient.sendMessage(message);
+			const nextResponseMessage = await this.httpClient.sendMessage(requestMessage);
 
 			// A follow-up that is an error or asks for an approval instead of delivering data
 			// must not be hidden behind the portions received so far: it decides the result.
@@ -361,13 +384,26 @@ export class Dialog {
 
 		// Every PARTED placeholder gives way to the decoded portions, at the position of
 		// the first one so the segment order stays intact.
-		const index = callersMessage.segments.indexOf(partedSegments[0]);
+		// When the first part was decoded already (after a TAN message), the others follow it.
+		const index = continuesAfterTan
+			? this.indexAfterLastSegment(callersMessage, interaction.responseSegId)
+			: callersMessage.segments.indexOf(partedSegments[0]);
 		const withoutPlaceholders = callersMessage.segments.filter(
 			(segment) => segment.header.segId !== PARTED.Id,
 		);
 		withoutPlaceholders.splice(index, 0, ...rawPortions.map((raw) => decode(raw)));
 		callersMessage.segments = withoutPlaceholders;
 		return undefined;
+	}
+
+	/** Position behind the last segment with the given id, or before the closing HNHBS. */
+	private indexAfterLastSegment(message: Message, segId: string): number {
+		const last = message.segments.map((s) => s.header.segId).lastIndexOf(segId);
+		if (last >= 0) {
+			return last + 1;
+		}
+		const trailer = message.segments.findIndex((s) => s.header.segId === HNHBS.Id);
+		return trailer >= 0 ? trailer : message.segments.length;
 	}
 
 	private interruptsContinuation(response: Message): boolean {

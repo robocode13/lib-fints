@@ -36,6 +36,14 @@ function bankMessage(answers: string, data = ''): Message {
 	return Message.decode(`${answers}${data}`, HICAZ.Id);
 }
 
+/** The response to a TAN message: the client does not expect parted segments there. */
+function bankTanMessage(answers: string, data = ''): Message {
+	return Message.decode(`${answers}${data}`);
+}
+
+const APPROVAL =
+	"HIRMG:3:2+0010::Entgegengenommen.'HIRMS:4:2:5+3955::Sicherheitsfreigabe erforderlich.'HITAN:5:7:5+4++ORDERREF1+Bitte in der App freigeben'";
+
 const MORE_DATA = "HIRMG:3:2+0010::Entgegengenommen.+3040::Es liegen weitere Umsaetze vor.:A1'";
 const DONE = "HIRMG:3:2+0010::Entgegengenommen.+0020::Abfrage erfolgreich.'";
 
@@ -185,5 +193,25 @@ describe('dialog with a response spread over several messages (3040)', () => {
 		expect(response?.requiresTan).toBe(true);
 		expect(response?.tanReference).toBe('ORDERREF1');
 		expect(sent).toHaveLength(2);
+	});
+
+	it('collects the remaining parts when the approved order is answered in parts (#52)', async () => {
+		bankAnswers(
+			bankMessage(APPROVAL),
+			bankTanMessage(MORE_DATA, hicaz('<Doc>one</Doc>')),
+			bankMessage(DONE, hicaz('<Doc>two</Doc>')),
+			bankMessage(DONE),
+		);
+
+		const first = (await dialog.start()).get(HKCAZ.Id);
+		expect(first?.requiresTan).toBe(true);
+
+		const responses = await dialog.continue('ORDERREF1', '123456');
+
+		expect(responses.get(HKCAZ.Id)?.success).toBe(true);
+		expect(order.documents).toEqual(['<Doc>one</Doc>', '<Doc>two</Doc>']);
+		expect(sent.map((m) => m.headerMsgNr)).toEqual([1, 2, 3, 4]);
+		expect(sent.map((m) => m.trailerMsgNr)).toEqual([1, 2, 3, 4]);
+		expect(sent.map((m) => m.hasContinuation)).toEqual([false, false, true, false]);
 	});
 });
