@@ -15,6 +15,7 @@ import { decode } from './segment.js';
 import { HKEND } from './segments/HKEND.js';
 import { HKTAN, type HKTANSegment } from './segments/HKTAN.js';
 import { HNHBK, type HNHBKSegment } from './segments/HNHBK.js';
+import { HNHBS, type HNHBSSegment } from './segments/HNHBS.js';
 
 export class Dialog {
 	dialogId: string = '0';
@@ -319,7 +320,13 @@ export class Dialog {
 			if (!hnhbkSegment) {
 				throw new Error('HNHBK segment not found in message');
 			}
+			const hnhbsSegment = message.findSegment<HNHBSSegment>(HNHBS.Id);
+			if (!hnhbsSegment) {
+				throw new Error('HNHBS segment not found in message');
+			}
+			// The message number in the end segment must match the one in the header
 			hnhbkSegment.msgNr = ++this.lastMessageNumber;
+			hnhbsSegment.msgNr = hnhbkSegment.msgNr;
 			const nextResponseMessage = await this.httpClient.sendMessage(message);
 			rawPortions.push(
 				...nextResponseMessage
