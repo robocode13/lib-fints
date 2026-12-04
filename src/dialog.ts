@@ -27,6 +27,9 @@ const APPROVAL_REQUEST_CODES = [30, 3955, 3956, 3957];
 /** Return codes that end the dialog: dialog ended (0100), whole message rejected (9000), dialog aborted (9800). */
 const DIALOG_END_CODES = [100, 9000, 9800];
 
+/** Most follow-up messages requested for one multi-part (3040) response, as a guard against a bank that never stops. */
+const MAX_CONTINUATIONS = 100;
+
 export class Dialog {
 	dialogId: string = '0';
 	lastMessageNumber = 0;
@@ -379,7 +382,15 @@ export class Dialog {
 		const callersMessage = responseMessage;
 		const rawPortions = partedSegments.map((segment) => segment.rawData);
 
+		let continuations = 0;
+
 		while (responseMessage.hasReturnCode(3040)) {
+			if (++continuations > MAX_CONTINUATIONS) {
+				throw new Error(
+					`Bank still announces more data (code 3040) after ${MAX_CONTINUATIONS} continuation messages`,
+				);
+			}
+
 			const answers = responseMessage.getBankAnswers();
 			const segmentWithContinuation = requestMessage.segments.find(
 				(s) => s.header.segId === interaction.segId,

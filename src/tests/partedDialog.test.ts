@@ -245,4 +245,13 @@ describe('dialog with a response spread over several messages (3040)', () => {
 		expect(responses.get(HKCAZ.Id)?.success).toBe(false);
 		expect(order.documents).toEqual([]);
 	});
+
+	it('gives up on a bank that keeps answering with 3040', async () => {
+		vi.mocked(dialog.httpClient.sendMessage).mockImplementation(async () =>
+			bankMessage(MORE_DATA, hicaz('<Doc>again</Doc>')),
+		);
+
+		await expect(dialog.start()).rejects.toThrow(/continuation/i);
+		expect(vi.mocked(dialog.httpClient.sendMessage).mock.calls.length).toBeLessThan(200);
+	});
 });
