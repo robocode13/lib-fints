@@ -50,6 +50,7 @@ const DONE = "HIRMG:3:2+0010::Entgegengenommen.+0020::Abfrage erfolgreich.'";
 /** A customer order that collects the CAMT documents of every HICAZ segment. */
 class CollectingOrder extends CustomerOrderInteraction {
 	documents: string[] = [];
+	failWith?: Error;
 
 	constructor() {
 		super(HKCAZ.Id, HICAZ.Id);
@@ -67,6 +68,9 @@ class CollectingOrder extends CustomerOrderInteraction {
 	}
 
 	protected handleResponse(response: Message): void {
+		if (this.failWith) {
+			throw this.failWith;
+		}
 		this.documents = response
 			.findAllSegments<HICAZSegment>(HICAZ.Id)
 			.flatMap((segment) => segment.bookedTransactions ?? []);
@@ -76,7 +80,13 @@ class CollectingOrder extends CustomerOrderInteraction {
 describe('dialog with a response spread over several messages (3040)', () => {
 	let dialog: Dialog;
 	let order: CollectingOrder;
-	let sent: { headerMsgNr: number; trailerMsgNr: number; hasContinuation: boolean }[];
+	let sent: {
+		headerMsgNr: number;
+		trailerMsgNr: number;
+		hasContinuation: boolean;
+		segIds: string[];
+		dialogId: string;
+	}[];
 
 	beforeEach(() => {
 		const bankingInformation = {
@@ -121,6 +131,8 @@ describe('dialog with a response spread over several messages (3040)', () => {
 			sent.push({
 				headerMsgNr: customerMessage.findSegment<HNHBKSegment>(HNHBK.Id)?.msgNr ?? -1,
 				trailerMsgNr: customerMessage.findSegment<HNHBSSegment>(HNHBS.Id)?.msgNr ?? -1,
+				segIds: customerMessage.segments.map((s) => s.header.segId),
+				dialogId: customerMessage.findSegment<HNHBKSegment>(HNHBK.Id)?.dialogId ?? '',
 				hasContinuation: customerMessage.segments.some(
 					(s) => (s as { continuationMark?: string }).continuationMark !== undefined,
 				),
@@ -253,5 +265,32 @@ describe('dialog with a response spread over several messages (3040)', () => {
 
 		await expect(dialog.start()).rejects.toThrow(/continuation/i);
 		expect(vi.mocked(dialog.httpClient.sendMessage).mock.calls.length).toBeLessThan(200);
+	});
+
+	it('ends the dialog at the bank when handling a response fails', async () => {
+		order.failWith = new Error('cannot parse statement');
+		bankAnswers(
+			Message.decode(
+				"HNHBK:1:3+000000000100+300+DIALOG42+1'HIRMG:3:2+0020::Abfrage erfolgreich.'" +
+					hicaz('<Doc/>'),
+				HICAZ.Id,
+			),
+			bankMessage(DONE),
+		);
+
+		await expect(dialog.start()).rejects.toThrow('cannot parse statement');
+
+		expect(sent).toHaveLength(2);
+		expect(sent[1].segIds).toContain('HKEND');
+		expect(sent[1].dialogId).toBe('DIALOG42');
+		expect(dialog.hasEnded).toBe(true);
+	});
+
+	it('still reports the original error when ending the dialog fails too', async () => {
+		order.failWith = new Error('cannot parse statement');
+		bankAnswers(bankMessage(DONE, hicaz('<Doc/>')));
+
+		await expect(dialog.start()).rejects.toThrow('cannot parse statement');
+		expect(dialog.hasEnded).toBe(true);
 	});
 });

@@ -191,7 +191,37 @@ export class Dialog {
 		);
 		const result = decidingMessage ?? responseMessage;
 		this.restorePendingPortions(result);
-		return this.currentInteraction.handleClientResponse(result);
+
+		try {
+			return this.currentInteraction.handleClientResponse(result);
+		} catch (error) {
+			// The bank answered, but the answer could not be processed (e.g. a statement that
+			// does not parse). The dialog is open at the bank and nobody else will end it.
+			await this.endAfterFailure(result);
+			throw error;
+		}
+	}
+
+	/** Best effort: tries to end the dialog at the bank and never hides the original error. */
+	private async endAfterFailure(lastResponse: Message): Promise<void> {
+		if (this.hasEnded) {
+			return;
+		}
+
+		this.hasEnded = true;
+
+		try {
+			this.dialogId = lastResponse.findSegment<HNHBKSegment>(HNHBK.Id)?.dialogId ?? this.dialogId;
+			this.currentInteractionIndex = this.interactions.findIndex(
+				(interaction) => interaction.segId === HKEND.Id,
+			);
+			if (this.currentInteractionIndex < 0) {
+				return;
+			}
+			await this.httpClient.sendMessage(this.createCurrentCustomerMessage());
+		} catch {
+			// the dialog will time out at the bank
+		}
 	}
 
 	/**
