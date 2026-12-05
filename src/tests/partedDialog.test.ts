@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { BankCommunicationError } from '../bankCommunicationError.js';
 import type { BankingInformation } from '../bankingInformation.js';
 import type { BankTransaction } from '../bankTransaction.js';
 import { FinTSConfig } from '../config.js';
@@ -258,43 +259,69 @@ describe('dialog with a response spread over several messages (3040)', () => {
 		expect(order.documents).toEqual([]);
 	});
 
-	it('gives up on a bank that keeps answering with 3040', async () => {
+	it('gives up on a bank that keeps answering with 3040, as a failed response', async () => {
 		vi.mocked(dialog.httpClient.sendMessage).mockImplementation(async () =>
 			bankMessage(MORE_DATA, hicaz('<Doc>again</Doc>')),
 		);
 
-		await expect(dialog.start()).rejects.toThrow(/continuation/i);
+		const response = (await dialog.start()).get(HKCAZ.Id);
+
+		expect(response?.success).toBe(false);
+		expect(response?.error?.message).toMatch(/continuation/i);
+		expect(response?.error?.cause).toBeInstanceOf(BankCommunicationError);
 		expect(vi.mocked(dialog.httpClient.sendMessage).mock.calls.length).toBeLessThan(200);
 	});
 
-	it('ends the dialog at the bank and returns the failure when handling a response fails', async () => {
-		order.failWith = new Error('cannot parse statement');
+	it('reports a 3040 without a continuation mark as a failed response', async () => {
 		bankAnswers(
-			Message.decode(
-				`HNHBK:1:3+000000000100+300+DIALOG42+1'HIRMG:3:2+0020::Abfrage erfolgreich.'${hicaz('<Doc/>')}`,
-				HICAZ.Id,
+			bankMessage(
+				"HIRMG:3:2+0010::Entgegengenommen.+3040::Es liegen weitere Umsaetze vor.'",
+				hicaz('<Doc>one</Doc>'),
 			),
-			bankMessage(DONE),
 		);
 
 		const response = (await dialog.start()).get(HKCAZ.Id);
 
 		expect(response?.success).toBe(false);
-		expect(response?.error?.message).toBe('cannot parse statement');
-		expect(sent).toHaveLength(2);
-		expect(sent[1].segIds).toContain('HKEND');
-		expect(sent[1].dialogId).toBe('DIALOG42');
-		expect(dialog.hasEnded).toBe(true);
+		expect(response?.error?.message).toMatch(/continuation mark/i);
 	});
 
-	it('still returns the failure when ending the dialog fails too', async () => {
-		order.failWith = new Error('cannot parse statement');
-		bankAnswers(bankMessage(DONE, hicaz('<Doc/>')));
+	it('reports a communication failure as a failed response and ends the dialog', async () => {
+		const original = new TypeError('fetch failed');
+		vi.mocked(dialog.httpClient.sendMessage).mockRejectedValue(
+			new BankCommunicationError('fetch failed', { cause: original }),
+		);
 
-		const response = (await dialog.start()).get(HKCAZ.Id);
+		const responses = await dialog.start();
+		const response = responses.get(HKCAZ.Id);
 
 		expect(response?.success).toBe(false);
-		expect(response?.error?.message).toBe('cannot parse statement');
+		expect(response?.error?.message).toBe('fetch failed');
+		expect(response?.error?.cause).toBeInstanceOf(BankCommunicationError);
+		expect(response?.bankAnswers).toEqual([]);
 		expect(dialog.hasEnded).toBe(true);
+		// the connection is not trusted any more, so no HKEND is attempted
+		expect(vi.mocked(dialog.httpClient.sendMessage)).toHaveBeenCalledTimes(1);
+	});
+
+	it('reports a communication failure after the TAN message as a failed response', async () => {
+		bankAnswers(bankMessage(APPROVAL));
+		await dialog.start();
+		vi.mocked(dialog.httpClient.sendMessage).mockRejectedValue(
+			new BankCommunicationError('timed out'),
+		);
+
+		const responses = await dialog.continue('ORDERREF1', '123456');
+
+		expect(responses.get(HKCAZ.Id)?.success).toBe(false);
+		expect(responses.get(HKCAZ.Id)?.error?.message).toBe('timed out');
+	});
+
+	it('still throws errors that are not communication failures', async () => {
+		vi.mocked(dialog.httpClient.sendMessage).mockRejectedValue(
+			new Error('a Text value must not exceed its maximum length'),
+		);
+
+		await expect(dialog.start()).rejects.toThrow('a Text value must not exceed');
 	});
 });

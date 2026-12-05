@@ -202,6 +202,12 @@ for (const document of response.rawDocuments ?? []) {
 
 If the built-in parser cannot process a statement, the response has `success: false` and an `error` (`message`, and the original error as `cause`) and `statements` is empty. `rawDocuments` is still there, so the original can be archived or parsed by your own code. Always check `response.success`.
 
+### Errors
+
+What goes wrong with the bank comes back as a response, never as an exception: check `response.success`. If the bank answered with a problem, see `response.bankAnswers`. If the exchange itself failed (network error, timeout, a failing HTTP status, an unreadable or protocol-breaking answer) or the answer could not be processed (for example a statement that does not parse), `success` is `false` and `response.error` has a `message` and the original error as `cause`. A dialog that failed this way is ended; start a new one for the next call.
+
+Mistakes in how the library is used are thrown: missing or invalid configuration, calls in the wrong order (for example continuing a dialog that has ended), an unsupported transaction or account, and invalid data that cannot be encoded.
+
 ### Debugging
 
 If you need to debug issues and the `response.bankAnswers` don't provide enough information, you can enable debugging of messages with:
@@ -222,7 +228,7 @@ import { HttpClient } from 'lib-fints';
 HttpClient.timeoutMs = 30_000;
 ```
 
-A request that takes longer is aborted with a `TimeoutError`.
+A request that takes longer is aborted. Like every other communication failure it is reported as a response with `success: false` and an `error`, whose `cause` is the `TimeoutError`.
 
 ## Supported Transactions
 

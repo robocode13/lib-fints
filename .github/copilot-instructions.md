@@ -73,7 +73,7 @@ elements = [
 
 ### Error Handling
 
-Bank communication errors come via `response.bankAnswers` array with numeric codes. Success/failure is indicated by `response.success` boolean, not exceptions.
+Bank communication errors come via `response.bankAnswers` array with numeric codes. Success/failure is indicated by `response.success` boolean, not exceptions. A failed exchange (network, timeout, HTTP status, unreadable or protocol-breaking answer, `BankCommunicationError`) or an answer that cannot be processed (e.g. a statement that does not parse) also gives `success: false`, with `response.error` (`message`, `cause`). Only misuse (configuration, call order, unsupported transactions, invalid data to encode) throws.
 
 ### State Management
 

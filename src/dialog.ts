@@ -1,3 +1,4 @@
+import { BankCommunicationError } from './bankCommunicationError.js';
 import { TanMediaRequirement, TanProcess } from './codes.js';
 import type { FinTSConfig } from './config.js';
 import { HttpClient } from './httpClient.js';
@@ -183,6 +184,30 @@ export class Dialog {
 	 * lets the current interaction turn the result into a client response.
 	 */
 	private async sendAndHandle(message: CustomerMessage): Promise<ClientResponse> {
+		try {
+			return await this.exchangeAndHandle(message);
+		} catch (error) {
+			if (!(error instanceof BankCommunicationError)) {
+				throw error;
+			}
+
+			// The state of the dialog at the bank is unknown, so it is not used any more and no
+			// HKEND is attempted over a connection that just failed. What was collected so far
+			// belongs to a result that will not be complete.
+			this.hasEnded = true;
+			this.pendingPortions = [];
+			return {
+				dialogId: this.dialogId,
+				success: false,
+				bankingInformationUpdated: false,
+				bankAnswers: [],
+				requiresTan: false,
+				error: { message: error.message, cause: error },
+			};
+		}
+	}
+
+	private async exchangeAndHandle(message: CustomerMessage): Promise<ClientResponse> {
 		const responseMessage = await this.httpClient.sendMessage(message);
 		const decidingMessage = await this.handlePartedMessages(
 			message,
@@ -419,7 +444,7 @@ export class Dialog {
 
 		while (responseMessage.hasReturnCode(3040)) {
 			if (++continuations > MAX_CONTINUATIONS) {
-				throw new Error(
+				throw new BankCommunicationError(
 					`Bank still announces more data (code 3040) after ${MAX_CONTINUATIONS} continuation messages`,
 				);
 			}
@@ -429,7 +454,7 @@ export class Dialog {
 				(s) => s.header.segId === interaction.segId,
 			) as SegmentWithContinuationMark;
 			if (!segmentWithContinuation) {
-				throw new Error(
+				throw new BankCommunicationError(
 					`Response contains segment with further information, but corresponding segment could not be found or is not specified`,
 				);
 			}
@@ -437,7 +462,9 @@ export class Dialog {
 			const answer = answers.find((a) => a.code === 3040);
 
 			if (!answer || !answer.params || answer.params.length === 0) {
-				throw new Error('Expected bank answer to contain continuation mark parameters (code 3040)');
+				throw new BankCommunicationError(
+					'Expected bank answer to contain continuation mark parameters (code 3040)',
+				);
 			}
 
 			segmentWithContinuation.continuationMark = answer.params[0];

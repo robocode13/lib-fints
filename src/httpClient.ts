@@ -1,3 +1,4 @@
+import { BankCommunicationError } from './bankCommunicationError.js';
 import { type CustomerMessage, type CustomerOrderMessage, Message } from './message.js';
 
 export class HttpClient {
@@ -15,7 +16,22 @@ export class HttpClient {
 	) {}
 
 	async sendMessage(message: CustomerMessage): Promise<Message> {
+		// Encoding fails on invalid data of the caller; that is not a communication failure
 		const encodedMessage = message.encode();
+
+		try {
+			return await this.exchange(message, encodedMessage);
+		} catch (error) {
+			if (error instanceof BankCommunicationError) {
+				throw error;
+			}
+			throw new BankCommunicationError(error instanceof Error ? error.message : String(error), {
+				cause: error,
+			});
+		}
+	}
+
+	private async exchange(message: CustomerMessage, encodedMessage: string): Promise<Message> {
 		const requestBuffer = Buffer.from(encodedMessage, 'latin1');
 
 		if (this.debug) {
