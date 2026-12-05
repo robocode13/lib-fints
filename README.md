@@ -189,15 +189,18 @@ The `bankingInformation` is primarily obtained through the `synchronize()` calls
 
 ### Statements as the bank sent them
 
-Besides the parsed `statements`, a statement response carries `rawDocuments`: the documents exactly as the bank sent them. For CAMT that is one XML document per booking day (already decoded to a string), for MT940 the whole stream as one document. Use them to run your own parser, to archive the original, or to treat downloaded and uploaded statements alike. All CAMT documents are present even when the built-in parser fails on one of them.
+Besides the parsed `statements`, a statement response carries `rawDocuments`: the documents exactly as the bank sent them. For CAMT that is one XML document per booking day (already decoded to a string), for MT940 the whole stream as one document. Each entry has the decoded `content` and the exact `bytes` of the bank, before any decoding, for archiving and hashing. Use them to run your own parser, to archive the original, or to treat downloaded and uploaded statements alike.
 
 ```typescript
 const response = await client.getAccountStatements(account, from, to);
 for (const document of response.rawDocuments ?? []) {
-  // document.format is 'camt' or 'mt940', document.content the text as the bank sent it
-  archive(document.format, document.content);
+  // document.format is 'camt' or 'mt940', document.content the decoded text,
+  // document.bytes (Uint8Array) the bank's bytes
+  archive(document.format, document.bytes);
 }
 ```
+
+If the built-in parser cannot process a statement, the response has `success: false` and an `error` (`message`, and the original error as `cause`) and `statements` is empty. `rawDocuments` is still there, so the original can be archived or parsed by your own code. Always check `response.success`.
 
 ### Debugging
 
