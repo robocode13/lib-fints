@@ -56,6 +56,8 @@ export class StatementInteractionCAMT extends CustomerOrderInteraction {
 			.findAllSegments<HICAZSegment>(HICAZ.Id)
 			.flatMap((segment) => segment.bookedTransactions ?? []);
 
+		clientResponse.statements = [];
+
 		// Decode every document first, so callers get all of them as the bank sent them,
 		// even when the built-in parser fails on one
 		const xmlStrings = camtMessages.map((camtMessage) => {

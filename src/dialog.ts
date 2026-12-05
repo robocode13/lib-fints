@@ -192,17 +192,17 @@ export class Dialog {
 		const result = decidingMessage ?? responseMessage;
 		this.restorePendingPortions(result);
 
-		try {
-			return this.currentInteraction.handleClientResponse(result);
-		} catch (error) {
+		const clientResponse = this.currentInteraction.handleClientResponse(result);
+		if (clientResponse.error) {
 			// The bank answered, but the answer could not be processed (e.g. a statement that
-			// does not parse). The dialog is open at the bank and nobody else will end it.
+			// does not parse). The dialog is healthy and open at the bank, and nobody else
+			// will end it.
 			await this.endAfterFailure(result);
-			throw error;
 		}
+		return clientResponse;
 	}
 
-	/** Best effort: tries to end the dialog at the bank and never hides the original error. */
+	/** Best effort: tries to end the dialog at the bank; a failure to do so is ignored, the dialog times out there. */
 	private async endAfterFailure(lastResponse: Message): Promise<void> {
 		if (this.hasEnded) {
 			return;
@@ -210,17 +210,20 @@ export class Dialog {
 
 		this.hasEnded = true;
 
+		const failedInteractionIndex = this.currentInteractionIndex;
 		try {
 			this.dialogId = lastResponse.findSegment<HNHBKSegment>(HNHBK.Id)?.dialogId ?? this.dialogId;
-			this.currentInteractionIndex = this.interactions.findIndex(
-				(interaction) => interaction.segId === HKEND.Id,
-			);
-			if (this.currentInteractionIndex < 0) {
+			const endIndex = this.interactions.findIndex((interaction) => interaction.segId === HKEND.Id);
+			if (endIndex < 0) {
 				return;
 			}
+			this.currentInteractionIndex = endIndex;
 			await this.httpClient.sendMessage(this.createCurrentCustomerMessage());
 		} catch {
 			// the dialog will time out at the bank
+		} finally {
+			// the failed interaction stays the current one, its response is stored under it
+			this.currentInteractionIndex = failedInteractionIndex;
 		}
 	}
 

@@ -40,6 +40,12 @@ export interface ClientResponse {
 	 */
 	tanChallengeHhdUc?: string;
 	tanMediaName?: string;
+	/**
+	 * Set when the bank's answer was received but could not be processed, e.g. a statement
+	 * that does not parse. `success` is false then. Bank-side problems are reported in
+	 * `bankAnswers` instead. `cause` holds the original error.
+	 */
+	error?: { message: string; cause?: unknown };
 }
 
 export interface StatementResponse extends ClientResponse {
@@ -70,7 +76,18 @@ export abstract class CustomerInteraction {
 		);
 
 		if (clientResponse.success && !clientResponse.requiresTan) {
-			this.handleResponse(message, clientResponse);
+			try {
+				this.handleResponse(message, clientResponse);
+			} catch (error) {
+				// The bank answered, but its answer could not be processed. This is reported as a
+				// failed response, not thrown, so callers have one place to look and whatever the
+				// interaction already put into the response (e.g. raw documents) stays available.
+				clientResponse.success = false;
+				clientResponse.error = {
+					message: error instanceof Error ? error.message : String(error),
+					cause: error,
+				};
+			}
 		}
 
 		clientResponse.bankingInformationUpdated =

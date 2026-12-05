@@ -267,30 +267,34 @@ describe('dialog with a response spread over several messages (3040)', () => {
 		expect(vi.mocked(dialog.httpClient.sendMessage).mock.calls.length).toBeLessThan(200);
 	});
 
-	it('ends the dialog at the bank when handling a response fails', async () => {
+	it('ends the dialog at the bank and returns the failure when handling a response fails', async () => {
 		order.failWith = new Error('cannot parse statement');
 		bankAnswers(
 			Message.decode(
-				"HNHBK:1:3+000000000100+300+DIALOG42+1'HIRMG:3:2+0020::Abfrage erfolgreich.'" +
-					hicaz('<Doc/>'),
+				`HNHBK:1:3+000000000100+300+DIALOG42+1'HIRMG:3:2+0020::Abfrage erfolgreich.'${hicaz('<Doc/>')}`,
 				HICAZ.Id,
 			),
 			bankMessage(DONE),
 		);
 
-		await expect(dialog.start()).rejects.toThrow('cannot parse statement');
+		const response = (await dialog.start()).get(HKCAZ.Id);
 
+		expect(response?.success).toBe(false);
+		expect(response?.error?.message).toBe('cannot parse statement');
 		expect(sent).toHaveLength(2);
 		expect(sent[1].segIds).toContain('HKEND');
 		expect(sent[1].dialogId).toBe('DIALOG42');
 		expect(dialog.hasEnded).toBe(true);
 	});
 
-	it('still reports the original error when ending the dialog fails too', async () => {
+	it('still returns the failure when ending the dialog fails too', async () => {
 		order.failWith = new Error('cannot parse statement');
 		bankAnswers(bankMessage(DONE, hicaz('<Doc/>')));
 
-		await expect(dialog.start()).rejects.toThrow('cannot parse statement');
+		const response = (await dialog.start()).get(HKCAZ.Id);
+
+		expect(response?.success).toBe(false);
+		expect(response?.error?.message).toBe('cannot parse statement');
 		expect(dialog.hasEnded).toBe(true);
 	});
 });

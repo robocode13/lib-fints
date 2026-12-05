@@ -49,6 +49,8 @@ export class StatementInteractionMT940 extends CustomerOrderInteraction {
 			.filter((booked) => !!booked)
 			.join('');
 
+		clientResponse.statements = [];
+
 		clientResponse.rawDocuments = bookedTransactions
 			? [{ format: 'mt940', content: bookedTransactions }]
 			: [];
