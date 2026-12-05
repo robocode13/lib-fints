@@ -2,6 +2,8 @@ import type { BankAnswer } from '../bankAnswer.js';
 import type { FinTSConfig } from '../config.js';
 import type { Dialog } from '../dialog.js';
 import type { CustomerMessage, Message } from '../message.js';
+import type { RawDocument } from '../rawDocument.js';
+import { type ResponseError, toResponseError } from '../responseError.js';
 import type { Segment } from '../segment.js';
 import { HITAN, type HITANSegment } from '../segments/HITAN.js';
 import { HNHBK, type HNHBKSegment } from '../segments/HNHBK.js';
@@ -40,10 +42,24 @@ export interface ClientResponse {
 	 */
 	tanChallengeHhdUc?: string;
 	tanMediaName?: string;
+	/**
+	 * Set when the bank's answer was received but could not be processed, e.g. a statement
+	 * that does not parse. `success` is false then. Bank-side problems are reported in
+	 * `bankAnswers` instead. `cause` holds the original error.
+	 */
+	error?: ResponseError;
 }
 
 export interface StatementResponse extends ClientResponse {
 	statements: Statement[];
+	/**
+	 * The statement documents exactly as the bank sent them: one CAMT XML document per
+	 * booking day (already decoded to a string), or the MT940 stream as one document.
+	 * Lets callers run their own parser, e.g. to read fields the built-in parsers skip
+	 * or to treat downloaded and uploaded statements alike. `bytes` are the exact bytes of the
+	 * bank before any decoding, for archiving and hashing.
+	 */
+	rawDocuments?: RawDocument[];
 }
 
 export abstract class CustomerInteraction {
@@ -63,7 +79,16 @@ export abstract class CustomerInteraction {
 		);
 
 		if (clientResponse.success && !clientResponse.requiresTan) {
-			this.handleResponse(message, clientResponse);
+			try {
+				this.handleResponse(message, clientResponse);
+			} catch (error) {
+				// The bank answered, but its answer could not be processed. This is reported as a
+				// failed response, not thrown, so callers have one place to look and whatever the
+				// interaction already put into the response (e.g. raw documents) stays available.
+				clientResponse.success = false;
+				clientResponse.error = toResponseError(error);
+				this.prepareFailedResponse(clientResponse);
+			}
 		}
 
 		clientResponse.bankingInformationUpdated =
@@ -107,6 +132,13 @@ export abstract class CustomerInteraction {
 	 * @throws Error to refuse it: the message is not sent and takes no message number
 	 */
 	beforeSend(_message: CustomerMessage): void {}
+
+	/**
+	 * Called with a response that failed before the bank's answer could be turned into a result,
+	 * so the fields that callers read from this kind of response are present and empty. Does
+	 * nothing by default.
+	 */
+	prepareFailedResponse(_response: ClientResponse): void {}
 
 	protected abstract createSegments(config: FinTSConfig): Segment[];
 	protected abstract handleResponse(response: Message, clientResponse: ClientResponse): void;

@@ -285,6 +285,27 @@ The property `activeTanMedia` contains a list of the TAN media names you can use
 
 The `bankingInformation` is primarily obtained through the `synchronize()` calls as demonstrated above. However, it is possible that the banking information may have changed since the last synchronization call. To address this, the BPD and UPD are versioned, and with every transaction made, not just synchronizations, the currently used versions are provided to the bank. If any changes have occurred, the bank will send back new versions of the BPD and UPD respectively. This process is managed by the client, but it is essential to check the `bankingInformationUpdated` property, which is available in every response. This property indicates if there have been any changes, and it is important to persist the new version for future sessions. The most up-to-date version of the `bankingInformation` object can always be retrieved using `config.bankingInformation`.
 
+### Statements as the bank sent them
+
+Besides the parsed `statements`, a statement response carries `rawDocuments`: the documents exactly as the bank sent them. For CAMT that is one XML document per booking day (already decoded to a string), for MT940 the whole stream as one document. Each entry has the decoded `content` and the exact `bytes` of the bank, before any decoding, for archiving and hashing. For MT940 the stream the bank spread over several segments is joined into one document, so its bytes are the concatenation. Use them to run your own parser, to archive the original, or to treat downloaded and uploaded statements alike.
+
+```typescript
+const response = await client.getAccountStatements(account, from, to);
+for (const document of response.rawDocuments ?? []) {
+  // document.format is 'camt' or 'mt940', document.content the decoded text,
+  // document.bytes (Uint8Array) the bank's bytes
+  archive(document.format, document.bytes);
+}
+```
+
+If the built-in parser cannot process a statement, the response has `success: false` and an `error` (`message`, and the original error as `cause`) and `statements` is empty. `rawDocuments` is still there, so the original can be archived or parsed by your own code. Always check `response.success`.
+
+### Errors
+
+What goes wrong with the bank comes back as a response, never as an exception: check `response.success`. If the bank answered with a problem, see `response.bankAnswers`. If the exchange itself failed (network error, timeout, a failing HTTP status, an unreadable or protocol-breaking answer) or the answer could not be processed (for example a statement that does not parse), `success` is `false` and `response.error` has a `message` and the original error as `cause` (for a failure of the exchange the underlying error, such as the `TimeoutError`; for a protocol problem without one, the `BankCommunicationError` itself). The response's `statements` and `rawDocuments` are empty lists if nothing was received. A dialog that failed this way is ended; start a new one for the next call.
+
+Mistakes in how the library is used are thrown: missing or invalid configuration, calls in the wrong order (for example continuing a dialog that has ended), an unsupported transaction or account, and invalid data that cannot be encoded.
+
 ### Debugging
 
 If you need to debug issues and the `response.bankAnswers` don't provide enough information, you can enable debugging of messages with:
@@ -294,6 +315,18 @@ config.debugEnabled = true;
 ```
 
 This will print out all sent messages and received responses to the console in a structured format.
+
+### Timeout for requests to the bank
+
+By default a request waits for the bank's answer as long as the connection lasts. To give up on a bank that doesn't answer, set a timeout in milliseconds; it applies to every request of every client:
+
+```typescript
+import { HttpClient } from 'lib-fints';
+
+HttpClient.timeoutMs = 30_000;
+```
+
+A request that takes longer is aborted. Like every other communication failure it is reported as a response with `success: false` and an `error`, whose `cause` is the `TimeoutError`.
 
 ## Supported Transactions
 

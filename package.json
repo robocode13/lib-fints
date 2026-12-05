@@ -1,6 +1,6 @@
 {
 	"name": "lib-fints",
-	"version": "1.5.4",
+	"version": "1.6.0",
 	"description": "Typescript/Javascript client library for Online-Banking via the FinTS 3.0 protocol with PIN/TAN",
 	"engines": {
 		"node": ">=18.0.0"
@@ -8,7 +8,9 @@
 	"main": "./dist/index.js",
 	"types": "./dist/types/index.d.ts",
 	"files": [
-		"./dist"
+		"./dist",
+		"!./dist/tests",
+		"!./dist/types/tests"
 	],
 	"type": "module",
 	"exports": {

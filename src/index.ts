@@ -5,6 +5,7 @@ registerSegments();
 export * from './accountBalance.js';
 export * from './bankAccount.js';
 export * from './bankAnswer.js';
+export * from './bankCommunicationError.js';
 export * from './bankingInformation.js';
 export * from './bpd.js';
 export * from './client.js';
@@ -46,6 +47,8 @@ export {
 	parsePain002,
 	type StatusCount,
 } from './pain002Parser.js';
+export * from './rawDocument.js';
+export * from './responseError.js';
 export * from './segment.js';
 export { StatementFormat } from './segments/HKEKA.js';
 export * from './statement.js';

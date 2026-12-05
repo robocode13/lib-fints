@@ -1,6 +1,15 @@
+import { BankCommunicationError } from './bankCommunicationError.js';
 import { type CustomerMessage, type CustomerOrderMessage, Message } from './message.js';
+import { errorMessage } from './responseError.js';
 
 export class HttpClient {
+	/**
+	 * How long to wait for the bank's answer to one message, in milliseconds. Unset (the
+	 * default) waits as long as the connection lasts; set it so that a bank that doesn't
+	 * answer can't keep a dialog (and the caller) waiting forever.
+	 */
+	static timeoutMs: number | undefined = undefined;
+
 	constructor(
 		public url: string,
 		public debug = false,
@@ -8,7 +17,20 @@ export class HttpClient {
 	) {}
 
 	async sendMessage(message: CustomerMessage): Promise<Message> {
+		// Encoding fails on invalid data of the caller; that is not a communication failure
 		const encodedMessage = message.encode();
+
+		try {
+			return await this.postMessage(message, encodedMessage);
+		} catch (error) {
+			if (error instanceof BankCommunicationError) {
+				throw error;
+			}
+			throw new BankCommunicationError(errorMessage(error), { cause: error });
+		}
+	}
+
+	private async postMessage(message: CustomerMessage, encodedMessage: string): Promise<Message> {
 		const requestBuffer = Buffer.from(encodedMessage, 'latin1');
 
 		if (this.debug) {
@@ -25,6 +47,8 @@ export class HttpClient {
 			method: 'POST',
 			headers: { 'Content-Type': 'text/plain' },
 			body: requestBuffer.toString('base64'),
+			signal:
+				HttpClient.timeoutMs === undefined ? undefined : AbortSignal.timeout(HttpClient.timeoutMs),
 		});
 
 		if (response.ok) {
