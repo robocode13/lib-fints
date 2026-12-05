@@ -828,7 +828,9 @@ export class FinTSClient {
 
 		try {
 			order.lastResponse = undefined;
+			order.failedExchange = undefined;
 			await step();
+			this.throwFailedExchange(order);
 			response = this.toTransferResponse(order, dialog);
 			let waitedSeconds = 0;
 
@@ -853,6 +855,7 @@ export class FinTSClient {
 				await this.sleep(waitSeconds * 1000);
 				order.lastResponse = undefined;
 				await dialog.continueWith(new VopPollInteraction(order));
+				this.throwFailedExchange(order);
 				// The caller sees what the bank said on every poll of this call
 				const earlierAnswers: TransferResponse['bankAnswers'] = response.bankAnswers;
 				response = this.toTransferResponse(order, dialog);
@@ -947,6 +950,17 @@ export class FinTSClient {
 			failureReason:
 				'The dialog stopped before the transfer was sent, see bankAnswers. The transfer was not executed.',
 		};
+	}
+
+	/**
+	 * The dialog reports a failed exchange with the bank as a failed response. For a step of
+	 * a transfer that leaves open whether the bank got the message, so the failure takes the
+	 * way of any other error of the step, where the evidence so far decides.
+	 */
+	private throwFailedExchange(order: CreditTransferOrder): void {
+		if (order.failedExchange) {
+			throw order.failedExchange;
+		}
 	}
 
 	/** The response of a transfer step the bank did not answer */

@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { BankCommunicationError } from '../bankCommunicationError.js';
 import type { FinTSConfig } from '../config.js';
 import type { InternationalAccount } from '../dataGroups/InternationalAccount.js';
 import type { CustomerMessage, Message } from '../message.js';
@@ -107,6 +108,11 @@ export class CreditTransferOrder {
 	readonly evidence = new TransferEvidence();
 	/** The response of the latest message this order's interactions handled */
 	lastResponse?: TransferResponse;
+	/**
+	 * The failure of the latest exchange with the bank in this order's interactions, if it
+	 * failed: the dialog has ended, and whether the bank got the message is unknown
+	 */
+	failedExchange?: BankCommunicationError;
 	/** The current Verification of Payee check: its result, VoP ID, notice and codes */
 	check = new VopCheck();
 	private prepared: PreparedTransfer;
@@ -350,6 +356,22 @@ abstract class TransferOrderInteraction extends CustomerOrderInteraction {
 
 	override awaitsCaller(): boolean {
 		return this.order.status === 'polling' || this.order.status === 'awaitingConfirmation';
+	}
+
+	/**
+	 * Called by the dialog when the exchange with the bank failed. The dialog reports that as
+	 * a failed response, which would read as a transfer that was never sent, so the order
+	 * keeps the failure for the client to decide with the evidence.
+	 */
+	override prepareFailedResponse(response: ClientResponse): void {
+		const cause = response.error?.cause;
+		this.order.failedExchange =
+			cause instanceof BankCommunicationError
+				? cause
+				: new BankCommunicationError(
+						response.error?.message ?? 'The exchange with the bank failed',
+						{ cause },
+					);
 	}
 
 	protected handleResponse(): void {

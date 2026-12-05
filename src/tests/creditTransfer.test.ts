@@ -2106,14 +2106,14 @@ describe('FinTSClient SEPA credit transfer', () => {
 					hitan(),
 				),
 				new Error('connection reset'),
-				endOk(),
 			);
 			await client.transfer(ACCOUNT, TRANSFER);
 
 			await expect(client.transferWithTan('TAN-REF-1', '123456')).rejects.toThrow(
 				'connection reset',
 			);
-			expect(sentOrders().at(-1)).toEqual(['HKEND']);
+			// No HKEND over a connection that just failed
+			expect(sentOrders().at(-1)).toEqual(['HKTAN']);
 			await expect(client.transferWithTan('TAN-REF-1', '123456')).rejects.toThrow(
 				/no transfer is waiting/,
 			);

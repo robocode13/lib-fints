@@ -304,6 +304,8 @@ If the built-in parser cannot process a statement, the response has `success: fa
 
 What goes wrong with the bank comes back as a response, never as an exception: check `response.success`. If the bank answered with a problem, see `response.bankAnswers`. If the exchange itself failed (network error, timeout, a failing HTTP status, an unreadable or protocol-breaking answer) or the answer could not be processed (for example a statement that does not parse), `success` is `false` and `response.error` has a `message` and the original error as `cause` (for a failure of the exchange the underlying error, such as the `TimeoutError`; for a protocol problem without one, the `BankCommunicationError` itself). The response's `statements` and `rawDocuments` are empty lists if nothing was received. A dialog that failed this way is ended; start a new one for the next call.
 
+Transfers are the one exception. When the exchange fails during a transfer step and the bank's answers so far don't show that it received the order, `transfer()`, `confirmTransfer()` and `transferWithTan()` throw the `BankCommunicationError`: the bank may have the order all the same, so the outcome is unknown (see "SEPA credit transfers" above). When the answers do show it, the response has `outcomeUncertain` instead. When the dialog fails before the order is sent, the response is a failed one like any other.
+
 Mistakes in how the library is used are thrown: missing or invalid configuration, calls in the wrong order (for example continuing a dialog that has ended), an unsupported transaction or account, and invalid data that cannot be encoded.
 
 ### Debugging

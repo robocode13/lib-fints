@@ -509,6 +509,28 @@ describe('FinTSClient SEPA credit transfer safety', () => {
 	});
 
 	describe('errors that allow an earlier execution', () => {
+		it('throws when the order got no answer, because the bank may have it', async () => {
+			bank.responses.push(initOk(), new Error('connection lost'));
+
+			await expect(client.transfer(ACCOUNT, TRANSFER)).rejects.toThrow('connection lost');
+			expect(payments()).toBe(1);
+			// No HKEND over a connection that just failed
+			expect(sentOrders().at(-1)).toContain('HKCCS');
+		});
+
+		it('reports a transfer as not sent when the dialog initialisation got no answer', async () => {
+			bank.responses.push(new Error('connection lost'));
+
+			const response = await client.transfer(ACCOUNT, TRANSFER);
+
+			expect(response).toMatchObject({
+				success: false,
+				outcomeUncertain: false,
+				error: { message: 'connection lost' },
+			});
+			expect(payments()).toBe(0);
+		});
+
 		it('ends uncertain on a duplicate after the bank received the order', async () => {
 			bank.responses.push(
 				initOk(),
@@ -559,14 +581,14 @@ describe('FinTSClient SEPA credit transfer safety', () => {
 				initOk(),
 				answer(WARNINGS, hirms(4, RECEIVED), hirms(3, MORE), hivppPending()),
 				new Error('connection lost'),
-				endOk(),
 			);
 
 			const response = await client.transfer(ACCOUNT, TRANSFER);
 
 			expect(response).toMatchObject(UNCERTAIN);
 			expect(response.bankAnswers.map((bankAnswer) => bankAnswer.code)).toContain(10);
-			expect(sentOrders().at(-1)).toEqual(['HKEND']);
+			// No HKEND over a connection that just failed
+			expect(sentOrders().at(-1)).toEqual(['HKVPP']);
 		});
 	});
 });

@@ -1,4 +1,5 @@
 import { AccountType } from '../bankAccount.js';
+import { BankCommunicationError } from '../bankCommunicationError.js';
 import type { BankingInformation } from '../bankingInformation.js';
 import type { BankTransaction } from '../bankTransaction.js';
 import { Language, TanMediaRequirement } from '../codes.js';
@@ -50,8 +51,11 @@ export class MockHttpClient {
 			throw new Error(`unexpected message: ${orderSegments(message).join(', ')}`);
 		}
 
+		// The real HttpClient reports every failure of the exchange this way
 		if (response instanceof Error) {
-			throw response;
+			throw response instanceof BankCommunicationError
+				? response
+				: new BankCommunicationError(response.message, { cause: response });
 		}
 
 		if (response instanceof Promise) {
