@@ -80,7 +80,7 @@ export class FinTSClient {
 	async synchronize(): Promise<SynchronizeResponse> {
 		this.currentDialog = new Dialog(this.config, true);
 		const responses = await this.currentDialog.start();
-		return responses.get(HKIDN.Id) as SynchronizeResponse;
+		return withDialogError(responses.get(HKIDN.Id) as SynchronizeResponse, responses);
 	}
 
 	/**
@@ -363,11 +363,11 @@ export class FinTSClient {
 
 		const response = responses.get(interaction.segId);
 		if (response) {
-			return response;
+			return withDialogError(response, responses);
 		} else {
 			const lastResponse = [...responses.values()].at(-1);
 			if (lastResponse) {
-				return lastResponse;
+				return withDialogError(lastResponse, responses);
 			} else {
 				throw new Error(
 					`No response received for customer interaction with segment ID '${interaction.segId}'`,
@@ -390,17 +390,34 @@ export class FinTSClient {
 		for (const segId of segIds) {
 			const response = responses.get(segId);
 			if (response) {
-				return response;
+				return withDialogError(response, responses);
 			}
 		}
 
 		const lastResponse = [...responses.values()].at(-1);
 		if (lastResponse) {
-			return lastResponse;
+			return withDialogError(lastResponse, responses);
 		} else {
 			throw new Error(
 				`No response received for customer interaction with segment IDs '${segIds.join(', ')}'`,
 			);
 		}
 	}
+}
+
+/**
+ * A failure in a later message of the same dialog, such as HKSPA after the login or HKEND after
+ * the order, is stored under that message's segment. The caller only gets one response, so it
+ * carries the failure: `success` is false and `error` is the first error of the dialog.
+ */
+function withDialogError<T extends ClientResponse>(
+	response: T,
+	responses: Map<string, ClientResponse>,
+): T {
+	if (response.error) {
+		return response;
+	}
+
+	const error = [...responses.values()].find((other) => other.error)?.error;
+	return error ? { ...response, success: false, error } : response;
 }
