@@ -49,8 +49,9 @@ export class HttpClient {
 			body: requestBuffer.toString('base64'),
 			signal:
 				HttpClient.timeoutMs === undefined ? undefined : AbortSignal.timeout(HttpClient.timeoutMs),
-			// The bank may have handled the message before it redirects, so a redirect is not
-			// followed: a failure on the way to its target would hide that
+			// A redirect is not followed: a 307 or 308 would send the message, and with it the
+			// PIN, again to another address, and the bank may have processed it already. A bank
+			// URL that redirects (for example http to https) therefore fails with status 3xx.
 			redirect: 'manual',
 		});
 

@@ -174,7 +174,15 @@ describe('dialog with a response spread over several messages (3040)', () => {
 			bankMessage(MORE_DATA, hicaz('<Doc>one</Doc>')),
 		);
 
-		await expect(dialog.start()).rejects.toThrow('Bank sent the same continuation mark again');
+		const response = (await dialog.start()).get(HKCAZ.Id);
+
+		expect(response?.success).toBe(false);
+		expect(response?.error?.message).toBe(
+			'Bank sent the same continuation mark again instead of the next portion',
+		);
+		expect(response?.error?.cause).toBeInstanceOf(BankCommunicationError);
+		expect(dialog.hasEnded).toBe(true);
+		// the bank broke the protocol, so no HKEND is attempted, as after a communication failure
 		expect(sent).toHaveLength(2);
 	});
 
@@ -276,14 +284,16 @@ describe('dialog with a response spread over several messages (3040)', () => {
 	});
 
 	it('gives up on a bank that keeps answering with 3040, as a failed response', async () => {
+		// a new mark every time, so that only the limit on continuations stops it
+		let mark = 0;
 		vi.mocked(dialog.httpClient.sendMessage).mockImplementation(async () =>
-			bankMessage(MORE_DATA, hicaz('<Doc>again</Doc>')),
+			bankMessage(MORE_DATA.replace(':A1', `:A${++mark}`), hicaz('<Doc>again</Doc>')),
 		);
 
 		const response = (await dialog.start()).get(HKCAZ.Id);
 
 		expect(response?.success).toBe(false);
-		expect(response?.error?.message).toMatch(/continuation/i);
+		expect(response?.error?.message).toMatch(/after 100 continuation messages/);
 		expect(response?.error?.cause).toBeInstanceOf(BankCommunicationError);
 		expect(vi.mocked(dialog.httpClient.sendMessage).mock.calls.length).toBeLessThan(200);
 	});
