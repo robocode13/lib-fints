@@ -76,8 +76,16 @@ export class FinTSClient {
 	}
 
 	/**
+	 * Checks if the bank supports fetching the TAN media names (HKTAB)
+	 * @returns true if the bank supports fetching the TAN media names
+	 */
+	canGetTanMedia(): boolean {
+		return this.config.isTransactionSupported(HKTAB.Id);
+	}
+
+	/**
 	 * Fetches the names of the user's active TAN media (HKTAB), such as the device a pushTAN
-	 * app runs on, so that one can be chosen with selectTanMedia().
+	 * app runs on, so that one can be chosen with selectTanMedia(). Check canGetTanMedia() first.
 	 *
 	 * The dialog's initialisation refers to HKTAB in its HKTAN instead of to HKIDN, as FinTS
 	 * PIN/TAN chapter B.4.3.1 prescribes for PIN/TAN management orders, and the bank ignores

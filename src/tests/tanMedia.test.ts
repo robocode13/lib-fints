@@ -147,6 +147,39 @@ describe('FinTSClient.getTanMedia', () => {
 		expect(response.tanMediaList).toEqual(['iPhone', 'Follow-up']);
 	});
 
+	it('reports a refused request as a failed response', async () => {
+		const answers = [
+			INIT_OK,
+			"HNHBK:1:3+000000000100+300+DIALOG1+2'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9010::Auftrag abgelehnt.'",
+			END_OK,
+		];
+		sendMessage.mockReset();
+		sendMessage.mockImplementation(async (message: CustomerMessage) => {
+			sent.push(message);
+			return Message.decode(answers.shift() ?? END_OK);
+		});
+
+		const response = await createClient().getTanMedia();
+
+		expect(response.success).toBe(false);
+		expect(response.bankAnswers.map((answer) => answer.code)).toContain(9010);
+		expect(response.tanMediaList).toBeUndefined();
+	});
+
+	it('tells whether the bank supports fetching the TAN media', () => {
+		expect(createClient().canGetTanMedia()).toBe(true);
+
+		const withoutHktab = bankingInformation();
+		const bpd = withoutHktab.bpd as NonNullable<BankingInformation['bpd']>;
+		bpd.allowedTransactions = bpd.allowedTransactions.filter(
+			(transaction) => transaction.transId !== 'HKTAB',
+		);
+		const client = new FinTSClient(
+			FinTSConfig.fromBankingInformation('product', '1.0', withoutHktab, 'user', 'pin', 923),
+		);
+		expect(client.canGetTanMedia()).toBe(false);
+	});
+
 	it('refers a regular order dialog initialisation to HKIDN', async () => {
 		const client = createClient('iPhone');
 		sendMessage.mockReset();

@@ -183,7 +183,13 @@ The `TanMethod` object contains a property `tanMediaRequirement` and if this is 
 
 The property `activeTanMedia` contains a list of the TAN media names you can use for selection.
 
-That list comes with a synchronization. To fetch it on its own, also before any TAN media is selected, call `client.getTanMedia()`, which returns the names of the active TAN media in `tanMediaList`.
+That list comes with a synchronization. To fetch it on its own, call `client.getTanMedia()`, which returns the names of the active TAN media in `tanMediaList`; `client.canGetTanMedia()` tells whether the bank supports that. Getting the names before choosing one may look circular, but `getTanMedia()` works before any TAN media is selected, because its dialog doesn't need a media name. It needs the BPD from a first synchronization, so the sequence is:
+
+1. `client.synchronize()`, with no TAN method selected that requires a TAN media
+2. `client.selectTanMethod(tanMethodId)`
+3. `client.getTanMedia()`
+4. `client.selectTanMedia(name)`, with one of the names in `tanMediaList`
+5. `client.synchronize()` again, or the first transaction
 
 #### Banking Information may be updated any time
 
