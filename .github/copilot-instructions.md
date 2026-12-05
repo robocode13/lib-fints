@@ -88,7 +88,7 @@ Bank communication errors come via `response.bankAnswers` array with numeric cod
 1. **Initialization**: Create config → Initialize dialog → Send HKIDN/HKVVB/HKSYN segments
 2. **TAN Method Selection**: Required before most transactions - available methods in BPD
 3. **Transaction Execution**: Send business segment → Handle TAN challenge → Complete with TAN
-4. **Session Cleanup**: Always call `dialog.end()` to properly close bank sessions
+4. **Session Cleanup**: Always call `dialog.end()` to properly close bank sessions. A dialog whose exchange failed or whose answer could not be processed ends itself (`success: false`); start a new one afterwards
 
 ### Protocol Encoding Rules
 

@@ -25,6 +25,8 @@ export type { PortfolioResponse } from './interactions/portfolioInteraction.js';
 export * from './message.js';
 export * from './mt535parser.js';
 export * from './mt940parser.js';
+export * from './rawDocument.js';
+export * from './responseError.js';
 export * from './segment.js';
 export { StatementFormat } from './segments/HKEKA.js';
 export * from './statement.js';

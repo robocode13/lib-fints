@@ -4,8 +4,12 @@ import type { BankingInformation } from '../bankingInformation.js';
 import type { BankTransaction } from '../bankTransaction.js';
 import { FinTSConfig } from '../config.js';
 import { Dialog } from '../dialog.js';
-import { CustomerOrderInteraction } from '../interactions/customerInteraction.js';
+import {
+	CustomerOrderInteraction,
+	type StatementResponse,
+} from '../interactions/customerInteraction.js';
 import { EndDialogInteraction } from '../interactions/endDialogInteraction.js';
+import { StatementInteractionCAMT } from '../interactions/statementInteractionCAMT.js';
 import { type CustomerMessage, Message } from '../message.js';
 import type { Segment } from '../segment.js';
 import { HICAZ, type HICAZSegment } from '../segments/HICAZ.js';
@@ -297,7 +301,7 @@ describe('dialog with a response spread over several messages (3040)', () => {
 
 		expect(response?.success).toBe(false);
 		expect(response?.error?.message).toBe('fetch failed');
-		expect(response?.error?.cause).toBeInstanceOf(BankCommunicationError);
+		expect(response?.error?.cause).toBe(original);
 		expect(response?.bankAnswers).toEqual([]);
 		expect(dialog.hasEnded).toBe(true);
 		// the connection is not trusted any more, so no HKEND is attempted
@@ -323,5 +327,45 @@ describe('dialog with a response spread over several messages (3040)', () => {
 		);
 
 		await expect(dialog.start()).rejects.toThrow('a Text value must not exceed');
+	});
+
+	it('gives a statement interaction an empty result when the exchange fails', async () => {
+		class TestCamt extends StatementInteractionCAMT {
+			createSegments(): Segment[] {
+				return [
+					{
+						header: { segId: HKCAZ.Id, segNr: 0, version: 1 },
+						account: { iban: 'DE991234567123456', bic: 'BANK12' },
+						acceptedCamtFormats: ['urn:iso:std:iso:20022:tech:xsd:camt.052.001.08'],
+						allAccounts: false,
+					} as HKCAZSegment,
+				];
+			}
+		}
+		dialog.interactions = [new TestCamt('123'), new EndDialogInteraction()];
+		dialog.interactions[0].dialog = dialog;
+		vi.mocked(dialog.httpClient.sendMessage).mockRejectedValue(
+			new BankCommunicationError('timed out'),
+		);
+
+		const response = (await dialog.start()).get(HKCAZ.Id) as StatementResponse;
+
+		expect(response.success).toBe(false);
+		expect(response.statements).toEqual([]);
+		expect(response.rawDocuments).toEqual([]);
+	});
+
+	it('reports a portion of a parted response that cannot be decoded as a failed response', async () => {
+		bankAnswers(
+			bankMessage(MORE_DATA, hicaz('<Doc>one</Doc>')),
+			// the bank's second portion is cut off: mandatory elements are missing
+			bankMessage(DONE, "HICAZ:5:1+DE991234567123456:BANK12'"),
+		);
+
+		const response = (await dialog.start()).get(HKCAZ.Id);
+
+		expect(response?.success).toBe(false);
+		expect(response?.error?.cause).toBeInstanceOf(Error);
+		expect(order.documents).toEqual([]);
 	});
 });

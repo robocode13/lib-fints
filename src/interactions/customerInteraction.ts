@@ -2,6 +2,8 @@ import type { BankAnswer } from '../bankAnswer.js';
 import type { FinTSConfig } from '../config.js';
 import type { Dialog } from '../dialog.js';
 import type { Message } from '../message.js';
+import type { RawDocument } from '../rawDocument.js';
+import { type ResponseError, toResponseError } from '../responseError.js';
 import type { Segment } from '../segment.js';
 import { HITAN, type HITANSegment } from '../segments/HITAN.js';
 import { HNHBK, type HNHBKSegment } from '../segments/HNHBK.js';
@@ -45,7 +47,7 @@ export interface ClientResponse {
 	 * that does not parse. `success` is false then. Bank-side problems are reported in
 	 * `bankAnswers` instead. `cause` holds the original error.
 	 */
-	error?: { message: string; cause?: unknown };
+	error?: ResponseError;
 }
 
 export interface StatementResponse extends ClientResponse {
@@ -57,7 +59,7 @@ export interface StatementResponse extends ClientResponse {
 	 * or to treat downloaded and uploaded statements alike. `bytes` are the exact bytes of the
 	 * bank before any decoding, for archiving and hashing.
 	 */
-	rawDocuments?: { format: 'camt' | 'mt940'; content: string; bytes: Uint8Array }[];
+	rawDocuments?: RawDocument[];
 }
 
 export abstract class CustomerInteraction {
@@ -84,10 +86,8 @@ export abstract class CustomerInteraction {
 				// failed response, not thrown, so callers have one place to look and whatever the
 				// interaction already put into the response (e.g. raw documents) stays available.
 				clientResponse.success = false;
-				clientResponse.error = {
-					message: error instanceof Error ? error.message : String(error),
-					cause: error,
-				};
+				clientResponse.error = toResponseError(error);
+				this.prepareFailedResponse(clientResponse);
 			}
 		}
 
@@ -96,6 +96,13 @@ export abstract class CustomerInteraction {
 
 		return clientResponse;
 	}
+
+	/**
+	 * Called with a response that failed before the bank's answer could be turned into a result,
+	 * so the fields that callers read from this kind of response are present and empty. Does
+	 * nothing by default.
+	 */
+	prepareFailedResponse(_response: ClientResponse): void {}
 
 	protected abstract createSegments(config: FinTSConfig): Segment[];
 	protected abstract handleResponse(response: Message, clientResponse: ClientResponse): void;

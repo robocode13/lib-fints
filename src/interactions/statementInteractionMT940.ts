@@ -3,10 +3,15 @@ import type { AccountRef } from '../bankAccount.js';
 import type { FinTSConfig } from '../config.js';
 import type { Message } from '../message.js';
 import { Mt940Parser } from '../mt940parser.js';
+import { rawDocument } from '../rawDocument.js';
 import type { Segment } from '../segment.js';
 import { HIKAZ, type HIKAZSegment } from '../segments/HIKAZ.js';
 import { HKKAZ, type HKKAZSegment } from '../segments/HKKAZ.js';
-import { CustomerOrderInteraction, type StatementResponse } from './customerInteraction.js';
+import {
+	type ClientResponse,
+	CustomerOrderInteraction,
+	type StatementResponse,
+} from './customerInteraction.js';
 
 export class StatementInteractionMT940 extends CustomerOrderInteraction {
 	constructor(
@@ -39,6 +44,12 @@ export class StatementInteractionMT940 extends CustomerOrderInteraction {
 		return [hkkaz];
 	}
 
+	prepareFailedResponse(response: ClientResponse): void {
+		const statementResponse = response as StatementResponse;
+		statementResponse.statements ??= [];
+		statementResponse.rawDocuments ??= [];
+	}
+
 	handleResponse(response: Message, clientResponse: StatementResponse) {
 		// A response the bank spread over several messages arrives as several HIKAZ
 		// segments. Unlike CAMT these carry one continuous MT940 stream, so their
@@ -52,18 +63,12 @@ export class StatementInteractionMT940 extends CustomerOrderInteraction {
 		clientResponse.statements = [];
 
 		clientResponse.rawDocuments = bookedTransactions
-			? [
-					{
-						format: 'mt940',
-						content: bookedTransactions,
-						bytes: Buffer.from(bookedTransactions, 'latin1'),
-					},
-				]
+			? [rawDocument('mt940', bookedTransactions)]
 			: [];
 
 		if (bookedTransactions) {
-			// A parse failure is thrown: an empty result would look like an account
-			// without transactions.
+			// A parse failure propagates: the response then fails (success=false) instead of
+			// showing an empty result, which would look like an account without transactions.
 			clientResponse.statements = new Mt940Parser(bookedTransactions).parse();
 		} else {
 			clientResponse.statements = [];

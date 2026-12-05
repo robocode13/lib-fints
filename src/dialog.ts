@@ -11,6 +11,7 @@ import { EndDialogInteraction } from './interactions/endDialogInteraction.js';
 import { InitDialogInteraction } from './interactions/initDialogInteraction.js';
 import { CustomerMessage, CustomerOrderMessage, type Message } from './message.js';
 import { PARTED, type PartedSegment } from './partedSegment.js';
+import { errorMessage } from './responseError.js';
 import type { Segment, SegmentWithContinuationMark } from './segment.js';
 import { decode } from './segment.js';
 import { HKEND } from './segments/HKEND.js';
@@ -180,12 +181,12 @@ export class Dialog {
 	}
 
 	/**
-	 * Sends a message, collects a response the bank spreads over several messages and
-	 * lets the current interaction turn the result into a client response.
+	 * Sends a message and returns the client response. A failure of the exchange with the bank
+	 * (BankCommunicationError) does not throw: it ends the dialog and returns a failed response.
 	 */
 	private async sendAndHandle(message: CustomerMessage): Promise<ClientResponse> {
 		try {
-			return await this.exchangeAndHandle(message);
+			return await this.sendAndProcess(message);
 		} catch (error) {
 			if (!(error instanceof BankCommunicationError)) {
 				throw error;
@@ -196,18 +197,25 @@ export class Dialog {
 			// belongs to a result that will not be complete.
 			this.hasEnded = true;
 			this.pendingPortions = [];
-			return {
+			const failedResponse: ClientResponse = {
 				dialogId: this.dialogId,
 				success: false,
 				bankingInformationUpdated: false,
 				bankAnswers: [],
 				requiresTan: false,
-				error: { message: error.message, cause: error },
+				// the original error (e.g. the TimeoutError) is the cause, if there is one
+				error: { message: error.message, cause: error.cause ?? error },
 			};
+			this.currentInteraction.prepareFailedResponse(failedResponse);
+			return failedResponse;
 		}
 	}
 
-	private async exchangeAndHandle(message: CustomerMessage): Promise<ClientResponse> {
+	/**
+	 * Sends a message, collects a response the bank spreads over several messages and lets the
+	 * current interaction turn the result into a client response.
+	 */
+	private async sendAndProcess(message: CustomerMessage): Promise<ClientResponse> {
 		const responseMessage = await this.httpClient.sendMessage(message);
 		const decidingMessage = await this.handlePartedMessages(
 			message,
@@ -507,11 +515,22 @@ export class Dialog {
 		const withoutPlaceholders = callersMessage.segments.filter(
 			(segment) => segment.header.segId !== PARTED.Id,
 		);
-		withoutPlaceholders.splice(index, 0, ...rawPortions.map((raw) => decode(raw)));
+		withoutPlaceholders.splice(index, 0, ...rawPortions.map((raw) => this.decodePortion(raw)));
 		callersMessage.segments = withoutPlaceholders;
 		return undefined;
 	}
 
+	private decodePortion(raw: string): Segment {
+		try {
+			return decode(raw);
+		} catch (error) {
+			throw new BankCommunicationError(`The bank's answer cannot be read: ${errorMessage(error)}`, {
+				cause: error,
+			});
+		}
+	}
+
+	/** A missing HNHBK/HNHBS means a message we built ourselves is broken; that is a bug, not a communication failure. */
 	private renumber(message: CustomerMessage): void {
 		const hnhbkSegment = message.findSegment<HNHBKSegment>(HNHBK.Id);
 		if (!hnhbkSegment) {

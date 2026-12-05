@@ -1,5 +1,6 @@
 import { BankCommunicationError } from './bankCommunicationError.js';
 import { type CustomerMessage, type CustomerOrderMessage, Message } from './message.js';
+import { errorMessage } from './responseError.js';
 
 export class HttpClient {
 	/**
@@ -20,18 +21,16 @@ export class HttpClient {
 		const encodedMessage = message.encode();
 
 		try {
-			return await this.exchange(message, encodedMessage);
+			return await this.postMessage(message, encodedMessage);
 		} catch (error) {
 			if (error instanceof BankCommunicationError) {
 				throw error;
 			}
-			throw new BankCommunicationError(error instanceof Error ? error.message : String(error), {
-				cause: error,
-			});
+			throw new BankCommunicationError(errorMessage(error), { cause: error });
 		}
 	}
 
-	private async exchange(message: CustomerMessage, encodedMessage: string): Promise<Message> {
+	private async postMessage(message: CustomerMessage, encodedMessage: string): Promise<Message> {
 		const requestBuffer = Buffer.from(encodedMessage, 'latin1');
 
 		if (this.debug) {
