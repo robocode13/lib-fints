@@ -1,4 +1,4 @@
-import { TanMediaClass, TanMediaType } from '../codes.js';
+import { TanMediaClass, TanMediaType, TanStatus } from '../codes.js';
 import type { FinTSConfig } from '../config.js';
 import type { Message } from '../message.js';
 import type { Segment } from '../segment.js';
@@ -24,6 +24,8 @@ export class TanMediaInteraction extends CustomerOrderInteraction {
 
 		const hktab: HKTABSegment = {
 			header: { segId: HKTAB.Id, segNr: 0, version: version },
+			// All media, because a Sparkasse refuses a request for only the active ones (as
+			// HBCI4Java notes), so the active ones are picked from the answer
 			mediaType: TanMediaType.All,
 			mediaClass: TanMediaClass.All,
 		};
@@ -35,6 +37,10 @@ export class TanMediaInteraction extends CustomerOrderInteraction {
 		const hitab = response.findSegment<HITABSegment>(HITAB.Id);
 		if (hitab) {
 			clientResponse.tanMediaList = (hitab.mediaList ?? [])
+				.filter(
+					(media) =>
+						media.status === TanStatus.Active || media.status === TanStatus.ActiveFollowUpCard,
+				)
 				.map((media) => media.name)
 				.filter((name) => name) as string[];
 
