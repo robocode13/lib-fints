@@ -49,6 +49,10 @@ export class HttpClient {
 			body: requestBuffer.toString('base64'),
 			signal:
 				HttpClient.timeoutMs === undefined ? undefined : AbortSignal.timeout(HttpClient.timeoutMs),
+			// A redirect is not followed: a 307 or 308 would send the message, and with it the
+			// PIN, again to another address, and the bank may have processed it already. A bank
+			// URL that redirects (for example http to https) therefore fails with status 3xx.
+			redirect: 'manual',
 		});
 
 		if (response.ok) {
@@ -63,6 +67,13 @@ export class HttpClient {
 						? customerOrderMessage.orderResponseSegId
 						: undefined,
 				);
+				// Every bank reply carries the bank's answers to the message (HIRMG) or to its
+				// orders (HIRMS). A reply with neither, such as one cut off after its header,
+				// leaves the outcome unknown.
+				if (responseMessage.getBankAnswers().length === 0) {
+					throw new Error('The bank reply carried no answer');
+				}
+
 				if (this.debug) {
 					console.log('Response Message:\n');
 

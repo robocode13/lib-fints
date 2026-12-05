@@ -475,6 +475,13 @@ export class Dialog {
 				);
 			}
 
+			// Asking again with the same mark would only fetch the same portion again
+			if (answer.params[0] === segmentWithContinuation.continuationMark) {
+				throw new BankCommunicationError(
+					'Bank sent the same continuation mark again instead of the next portion',
+				);
+			}
+
 			segmentWithContinuation.continuationMark = answer.params[0];
 			if (needsNewNumber) {
 				this.renumber(requestMessage);

@@ -50,6 +50,8 @@ const APPROVAL =
 	"HIRMG:3:2+0010::Entgegengenommen.'HIRMS:4:2:5+3955::Sicherheitsfreigabe erforderlich.'HITAN:5:7:5+4++ORDERREF1+Bitte in der App freigeben'";
 
 const MORE_DATA = "HIRMG:3:2+0010::Entgegengenommen.+3040::Es liegen weitere Umsaetze vor.:A1'";
+/** The next portion's continuation mark differs from the one before. */
+const EVEN_MORE_DATA = MORE_DATA.replace(':A1', ':A2');
 const DONE = "HIRMG:3:2+0010::Entgegengenommen.+0020::Abfrage erfolgreich.'";
 
 /** A customer order that collects the CAMT documents of every HICAZ segment. */
@@ -153,7 +155,7 @@ describe('dialog with a response spread over several messages (3040)', () => {
 	it('numbers the message end segment like the message header on every follow-up (#54)', async () => {
 		bankAnswers(
 			bankMessage(MORE_DATA, hicaz('<Doc>one</Doc>')),
-			bankMessage(MORE_DATA, hicaz('<Doc>two</Doc>')),
+			bankMessage(EVEN_MORE_DATA, hicaz('<Doc>two</Doc>')),
 			bankMessage(DONE, hicaz('<Doc>three</Doc>')),
 			bankMessage(DONE),
 		);
@@ -164,6 +166,24 @@ describe('dialog with a response spread over several messages (3040)', () => {
 		expect(orderMessages.map((m) => m.headerMsgNr)).toEqual([1, 2, 3]);
 		expect(orderMessages.map((m) => m.trailerMsgNr)).toEqual([1, 2, 3]);
 		expect(order.documents).toEqual(['<Doc>one</Doc>', '<Doc>two</Doc>', '<Doc>three</Doc>']);
+	});
+
+	it('fails when the bank repeats a continuation mark instead of sending the next portion', async () => {
+		bankAnswers(
+			bankMessage(MORE_DATA, hicaz('<Doc>one</Doc>')),
+			bankMessage(MORE_DATA, hicaz('<Doc>one</Doc>')),
+		);
+
+		const response = (await dialog.start()).get(HKCAZ.Id);
+
+		expect(response?.success).toBe(false);
+		expect(response?.error?.message).toBe(
+			'Bank sent the same continuation mark again instead of the next portion',
+		);
+		expect(response?.error?.cause).toBeInstanceOf(BankCommunicationError);
+		expect(dialog.hasEnded).toBe(true);
+		// the bank broke the protocol, so no HKEND is attempted, as after a communication failure
+		expect(sent).toHaveLength(2);
 	});
 
 	it('fails the order when a follow-up part is answered with an error (#53)', async () => {
@@ -264,14 +284,16 @@ describe('dialog with a response spread over several messages (3040)', () => {
 	});
 
 	it('gives up on a bank that keeps answering with 3040, as a failed response', async () => {
+		// a new mark every time, so that only the limit on continuations stops it
+		let mark = 0;
 		vi.mocked(dialog.httpClient.sendMessage).mockImplementation(async () =>
-			bankMessage(MORE_DATA, hicaz('<Doc>again</Doc>')),
+			bankMessage(MORE_DATA.replace(':A1', `:A${++mark}`), hicaz('<Doc>again</Doc>')),
 		);
 
 		const response = (await dialog.start()).get(HKCAZ.Id);
 
 		expect(response?.success).toBe(false);
-		expect(response?.error?.message).toMatch(/continuation/i);
+		expect(response?.error?.message).toMatch(/after 100 continuation messages/);
 		expect(response?.error?.cause).toBeInstanceOf(BankCommunicationError);
 		expect(vi.mocked(dialog.httpClient.sendMessage).mock.calls.length).toBeLessThan(200);
 	});

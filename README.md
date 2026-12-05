@@ -230,6 +230,10 @@ HttpClient.timeoutMs = 30_000;
 
 A request that takes longer is aborted. Like every other communication failure it is reported as a response with `success: false` and an `error`, whose `cause` is the `TimeoutError`.
 
+### Redirects
+
+A request is not sent on to where the bank's server redirects it. Every message carries the PIN, and a 307 or 308 redirect would send it again, to the new address, while the bank may already have processed the message. Configure the bank URL that answers directly, with `https`: a URL that redirects (for example from `http` to `https`) fails with `Request failed with status code 3xx`.
+
 ## Supported Transactions
 
 The following table shows all transactions supported by the FinTSClient interface:
