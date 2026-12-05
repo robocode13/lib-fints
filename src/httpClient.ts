@@ -42,8 +42,9 @@ export class HttpClient {
 						? customerOrderMessage.orderResponseSegId
 						: undefined,
 				);
-				// Every bank reply carries the bank's verdict on the message (HIRMG). A reply
-				// without one, such as one cut off after its header, leaves the outcome unknown.
+				// Every bank reply carries the bank's answers to the message (HIRMG) or to its
+				// orders (HIRMS). A reply with neither, such as one cut off after its header,
+				// leaves the outcome unknown.
 				if (responseMessage.getBankAnswers().length === 0) {
 					throw new Error('The bank reply carried no answer');
 				}

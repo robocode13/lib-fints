@@ -43,6 +43,19 @@ describe('HttpClient checks on the bank reply', () => {
 		expect(reply.getBankAnswers().map((answer) => answer.code)).toEqual([10]);
 	});
 
+	it('accepts a reply that answers only the orders', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () =>
+				bankReply("HNHBK:1:3+000000000100+300+DIALOG1+1'HIRMS:2:2:3+0020::Auftrag ausgefuehrt.'"),
+			),
+		);
+
+		const reply = await new HttpClient('http://bank.example').sendMessage(message);
+
+		expect(reply.getBankAnswers().map((answer) => answer.code)).toEqual([20]);
+	});
+
 	it('does not follow a redirect', async () => {
 		const fetch = vi.fn(
 			async () =>
