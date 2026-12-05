@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BankCommunicationError } from '../bankCommunicationError.js';
 import { FinTSClient } from '../client.js';
 import { FinTSConfig } from '../config.js';
 import { Message } from '../message.js';
@@ -512,10 +513,43 @@ describe('FinTSClient SEPA credit transfer safety', () => {
 		it('throws when the order got no answer, because the bank may have it', async () => {
 			bank.responses.push(initOk(), new Error('connection lost'));
 
-			await expect(client.transfer(ACCOUNT, TRANSFER)).rejects.toThrow('connection lost');
+			const failure = client.transfer(ACCOUNT, TRANSFER);
+
+			await expect(failure).rejects.toThrow('connection lost');
+			await expect(failure).rejects.toBeInstanceOf(BankCommunicationError);
 			expect(payments()).toBe(1);
 			// No HKEND over a connection that just failed
 			expect(sentOrders().at(-1)).toContain('HKCCS');
+		});
+
+		it('ends a dialog whose login challenge cannot be read with the bank dialog ID', async () => {
+			bank.responses.push(answer(OK, hirms(5, TAN_REQUIRED)), endOk());
+
+			await expect(client.transfer(ACCOUNT, TRANSFER)).rejects.toThrow(/HITAN/);
+			expect(sentOrders().at(-1)).toEqual(['HKEND']);
+			expect(bank.sent.at(-1)?.findSegment<HNHBKSegment>(HNHBK.Id)?.dialogId).toBe(DIALOG_ID);
+		});
+
+		it('reports a cancellation whose end of the dialog got no answer', async () => {
+			client.selectTanMethod(946);
+			bank.responses.push(
+				initOk(),
+				answer(
+					OK,
+					hirms(4, TAN_REQUIRED),
+					hirms(5, DECOUPLED),
+					hirms(3, NO_HKVPA_NEEDED),
+					hitan(),
+					hivppSingle('RCVC'),
+				),
+				new Error('connection lost'),
+			);
+			const pending = await client.transfer(ACCOUNT, TRANSFER);
+
+			expect(pending.requiresTan).toBe(true);
+			await expect(client.cancelTransfer(pending.transferId)).rejects.toThrow('connection lost');
+			expect(sentOrders().at(-1)).toEqual(['HKEND']);
+			expect(payments()).toBe(1);
 		});
 
 		it('reports a transfer as not sent when the dialog initialisation got no answer', async () => {

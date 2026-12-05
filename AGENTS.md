@@ -20,7 +20,7 @@ A DataElement with `maxCount > 1` must be the last element of its DataGroup or s
 
 ## Errors
 
-A response reports what happened with the bank: `success`, the numeric codes in `bankAnswers`, and `error` (`message`, `cause`) when the exchange failed (`BankCommunicationError`) or the answer could not be processed. Interactions throw from `handleResponse`; `handleClientResponse` turns that into a failed response. Throw only for misuse: configuration, call order, unsupported transactions, data that cannot be encoded.
+A response reports what happened with the bank: `success`, the numeric codes in `bankAnswers`, and `error` (`message`, `cause`) when the exchange failed (`BankCommunicationError`) or the answer could not be processed. Interactions throw from `handleResponse`; `handleClientResponse` turns that into a failed response. Throw only for misuse: configuration, call order, unsupported transactions, data that cannot be encoded. Transfers are the exception: a failed exchange that may have left the order at the bank is thrown when the evidence can't say more (README, "Errors").
 
 ## Tests
 

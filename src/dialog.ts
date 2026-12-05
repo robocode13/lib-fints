@@ -302,7 +302,15 @@ export class Dialog {
 		const result = decidingMessage ?? responseMessage;
 		this.restorePendingPortions(result);
 
-		const clientResponse = interaction.handleClientResponse(result);
+		let clientResponse: ClientResponse;
+		try {
+			clientResponse = interaction.handleClientResponse(result);
+		} catch (error) {
+			// An interaction that throws on the answer, such as one that asks for a TAN without
+			// HITAN: the dialog is open at the bank, so it is ended with the bank's dialog ID
+			await this.endAfterFailure(result);
+			throw error;
+		}
 		if (clientResponse.error) {
 			// The bank answered, but the answer could not be processed (e.g. a statement that
 			// does not parse). The dialog is healthy and open at the bank, and nobody else

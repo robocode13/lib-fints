@@ -1,5 +1,6 @@
 import { internationalAccount } from './accountDescriptor.js';
 import { type AccountRef, describeAccount } from './bankAccount.js';
+import { BankCommunicationError } from './bankCommunicationError.js';
 import { UpdUsage } from './codes.js';
 import { FinTSConfig } from './config.js';
 import { canSendTanSegment, Dialog } from './dialog.js';
@@ -42,6 +43,7 @@ import type { HIVPPSParameter } from './segments/HIVPPS.js';
 import { HKCAZ } from './segments/HKCAZ.js';
 import { HKCCS } from './segments/HKCCS.js';
 import { HKEKA } from './segments/HKEKA.js';
+import { HKEND } from './segments/HKEND.js';
 import { HKIDN } from './segments/HKIDN.js';
 import { HKKAZ } from './segments/HKKAZ.js';
 import { HKKKU } from './segments/HKKKU.js';
@@ -590,6 +592,8 @@ export class FinTSClient {
 	 * @param transferId the `transferId` of the transfer to drop
 	 * @throws Error while a step of the transfer still waits for the bank's answer: that
 	 * answer may already have executed it
+	 * @throws BankCommunicationError when the bank's answer to the end of the dialog is lost:
+	 * the transfer is dropped here, but an approval in the app may still be open at the bank
 	 */
 	async cancelTransfer(transferId: string): Promise<void> {
 		const transfer = this.currentTransfer;
@@ -605,7 +609,13 @@ export class FinTSClient {
 		this.currentTransfer = undefined;
 
 		if (!transfer.dialog.hasEnded) {
-			await transfer.dialog.end();
+			const ended = (await transfer.dialog.end()).get(HKEND.Id);
+			// Without the bank's answer to HKEND an approval in the app may still be open
+			if (ended?.error) {
+				throw ended.error.cause instanceof BankCommunicationError
+					? ended.error.cause
+					: new BankCommunicationError(ended.error.message, { cause: ended.error.cause });
+			}
 		}
 	}
 
@@ -952,11 +962,7 @@ export class FinTSClient {
 		};
 	}
 
-	/**
-	 * The dialog reports a failed exchange with the bank as a failed response. For a step of
-	 * a transfer that leaves open whether the bank got the message, so the failure takes the
-	 * way of any other error of the step, where the evidence so far decides.
-	 */
+	/** See TransferOrderInteraction.prepareFailedResponse() */
 	private throwFailedExchange(order: CreditTransferOrder): void {
 		if (order.failedExchange) {
 			throw order.failedExchange;
