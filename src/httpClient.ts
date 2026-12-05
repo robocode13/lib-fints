@@ -25,6 +25,9 @@ export class HttpClient {
 			method: 'POST',
 			headers: { 'Content-Type': 'text/plain' },
 			body: requestBuffer.toString('base64'),
+			// The bank may have handled the message before it redirects, so a redirect is not
+			// followed: a failure on the way to its target would hide that
+			redirect: 'manual',
 		});
 
 		if (response.ok) {
@@ -39,6 +42,13 @@ export class HttpClient {
 						? customerOrderMessage.orderResponseSegId
 						: undefined,
 				);
+				// Every bank reply carries the bank's answers to the message (HIRMG) or to its
+				// orders (HIRMS). A reply with neither, such as one cut off after its header,
+				// leaves the outcome unknown.
+				if (responseMessage.getBankAnswers().length === 0) {
+					throw new Error('The bank reply carried no answer');
+				}
+
 				if (this.debug) {
 					console.log('Response Message:\n');
 
