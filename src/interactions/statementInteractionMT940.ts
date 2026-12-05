@@ -52,7 +52,13 @@ export class StatementInteractionMT940 extends CustomerOrderInteraction {
 		clientResponse.statements = [];
 
 		clientResponse.rawDocuments = bookedTransactions
-			? [{ format: 'mt940', content: bookedTransactions }]
+			? [
+					{
+						format: 'mt940',
+						content: bookedTransactions,
+						bytes: Buffer.from(bookedTransactions, 'latin1'),
+					},
+				]
 			: [];
 
 		if (bookedTransactions) {

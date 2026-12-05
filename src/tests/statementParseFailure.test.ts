@@ -30,7 +30,9 @@ describe('statement parse failures', () => {
 		expect(response.success).toBe(false);
 		expect(response.error?.message).toBeTruthy();
 		expect(response.error?.cause).toBeInstanceOf(Error);
-		expect(response.rawDocuments).toEqual([{ format: 'camt', content: broken }]);
+		expect(response.rawDocuments?.map(({ format, content }) => ({ format, content }))).toEqual([
+			{ format: 'camt', content: broken },
+		]);
 		expect(response.statements).toEqual([]);
 	});
 });

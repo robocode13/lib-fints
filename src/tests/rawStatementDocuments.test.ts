@@ -23,7 +23,10 @@ const MT940 =
 	':20:STARTUMS\r\n:25:12030000/1234567890\r\n:28C:00001/001\r\n:60F:C260701EUR100,00\r\n' +
 	':61:2607010701DR10,00NMSCNONREF\r\n:86:166?00GUTSCHRIFT?20SVWZ+Test\r\n:62F:C260701EUR90,00\r\n-\r\n';
 
-type Response = { statements: unknown[]; rawDocuments?: { format: string; content: string }[] };
+type Response = {
+	statements: unknown[];
+	rawDocuments?: { format: string; content: string; bytes: Uint8Array }[];
+};
 
 describe('rawDocuments: statements as the bank sent them', () => {
 	it('CAMT: one document per booking day, in order, even when the built-in parser fails', () => {
@@ -34,7 +37,9 @@ describe('rawDocuments: statements as the bank sent them', () => {
 			new StatementInteractionCAMT('123').handleResponse(message, clientResponse as never),
 		).toThrow();
 
-		expect(clientResponse.rawDocuments).toEqual([
+		expect(
+			clientResponse.rawDocuments?.map(({ format, content }) => ({ format, content })),
+		).toEqual([
 			{ format: 'camt', content: camt('A') },
 			{ format: 'camt', content: camt('B') },
 		]);
@@ -51,7 +56,32 @@ describe('rawDocuments: statements as the bank sent them', () => {
 		const message = Message.decode(`HIKAZ:5:7+@${MT940.length}@${MT940}'`);
 		const clientResponse: Response = { statements: [] };
 		new StatementInteractionMT940('123').handleResponse(message, clientResponse as never);
-		expect(clientResponse.rawDocuments).toEqual([{ format: 'mt940', content: MT940 }]);
+		expect(clientResponse.rawDocuments).toEqual([
+			{ format: 'mt940', content: MT940, bytes: Buffer.from(MT940, 'latin1') },
+		]);
 		expect(clientResponse.statements.length).toBeGreaterThan(0);
+	});
+
+	it('CAMT: also gives the exact bytes of the bank, before any decoding', () => {
+		const document = camt('Ä').replace(
+			'<?xml version="1.0"?>',
+			'<?xml version="1.0" encoding="UTF-8"?>',
+		);
+		const bankBytes = Buffer.from(document, 'utf8');
+		// as the library receives it: every byte one latin1 character
+		const received = bankBytes.toString('latin1');
+		const message = Message.decode(
+			`HICAZ:5:1+DE991234567123456:BANK12+${CAMT_DESCRIPTOR}+@${received.length}@${received}'`,
+		);
+		const clientResponse: Response = { statements: [] };
+
+		// the minimal document has no balances, so the built-in parser rejects it
+		expect(() =>
+			new StatementInteractionCAMT('123').handleResponse(message, clientResponse as never),
+		).toThrow();
+
+		const [raw] = clientResponse.rawDocuments ?? [];
+		expect(raw.content).toBe(document);
+		expect(Array.from(raw.bytes)).toEqual(Array.from(bankBytes));
 	});
 });

@@ -69,9 +69,11 @@ export class StatementInteractionCAMT extends CustomerOrderInteraction {
 			// Therefore, we need to first convert it back to a buffer using 'latin1', and then decode it as 'utf8'.
 			return isUtf8Encoded ? Buffer.from(camtMessage, 'latin1').toString('utf8') : camtMessage;
 		});
-		clientResponse.rawDocuments = xmlStrings.map((content) => ({
+		clientResponse.rawDocuments = xmlStrings.map((content, index) => ({
 			format: 'camt' as const,
 			content,
+			// every character of what the bank message was decoded to is one byte of the bank
+			bytes: Buffer.from(camtMessages[index], 'latin1'),
 		}));
 
 		if (xmlStrings.length > 0) {
