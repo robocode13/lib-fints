@@ -783,7 +783,6 @@ describe('FinTSClient', () => {
 
 			expect(response.success).toBe(false);
 			expect(response.error?.cause).toBe(cause);
-			// what the order received stays readable
 			expect(response.balance?.balance).toBe(1000.0);
 		});
 
@@ -803,9 +802,15 @@ describe('FinTSClient', () => {
 
 		it('keeps the order response when the dialog ends without a failure', async () => {
 			dialogStartMock.mockResolvedValueOnce(
-				new Map<string, ClientResponse>([
+				new Map<string, ClientResponse | AccountBalanceResponse>([
 					['HKIDN', ok()],
-					['HKSAL', ok()],
+					[
+						'HKSAL',
+						{
+							...ok(),
+							balance: { date: new Date('2025-12-23'), currency: 'EUR', balance: 1000.0 },
+						} as AccountBalanceResponse,
+					],
 					['HKEND', ok([{ code: 100, text: 'Dialog beendet' }])],
 				]),
 			);
@@ -814,6 +819,7 @@ describe('FinTSClient', () => {
 
 			expect(response.success).toBe(true);
 			expect(response.error).toBeUndefined();
+			expect(response.balance?.balance).toBe(1000.0);
 		});
 	});
 
