@@ -8,7 +8,9 @@
 	"main": "./dist/index.js",
 	"types": "./dist/types/index.d.ts",
 	"files": [
-		"./dist"
+		"./dist",
+		"!./dist/tests",
+		"!./dist/types/tests"
 	],
 	"type": "module",
 	"exports": {
