@@ -10,11 +10,25 @@ import { EndDialogInteraction } from './interactions/endDialogInteraction.js';
 import { InitDialogInteraction } from './interactions/initDialogInteraction.js';
 import { CustomerMessage, CustomerOrderMessage, type Message } from './message.js';
 import { PARTED, type PartedSegment } from './partedSegment.js';
-import type { SegmentWithContinuationMark } from './segment.js';
+import type { Segment, SegmentWithContinuationMark } from './segment.js';
 import { decode } from './segment.js';
 import { HKEND } from './segments/HKEND.js';
 import { HKTAN, type HKTANSegment } from './segments/HKTAN.js';
 import { HNHBK, type HNHBKSegment } from './segments/HNHBK.js';
+import { HNHBS, type HNHBSSegment } from './segments/HNHBS.js';
+import { getSegmentDefinition } from './segments/registry.js';
+
+/** Return codes from this one on are errors (FinTS: 9xxx). */
+const FIRST_ERROR_CODE = 9000;
+
+/** Return codes by which the bank asks for a security approval: TAN needed (0030), decoupled approval pending or required (3955-3957). */
+const APPROVAL_REQUEST_CODES = [30, 3955, 3956, 3957];
+
+/** Return codes that end the dialog: dialog ended (0100), whole message rejected (9000), dialog aborted (9800). */
+const DIALOG_END_CODES = [100, 9000, 9800];
+
+/** Most follow-up messages requested for one multi-part (3040) response, as a guard against a bank that never stops. */
+const MAX_CONTINUATIONS = 100;
 
 /**
  * Whether a message can carry HKTAN for an order: it needs the PIN and a selected TAN
@@ -35,6 +49,13 @@ export class Dialog {
 	/** Whether the current interaction has held the dialog open for a decision of the caller */
 	private awaitingCaller = false;
 	httpClient: HttpClient;
+
+	/**
+	 * Response segments of a multi-part result received before the bank interrupted the
+	 * collection with a request for approval. They belong to the result that follows the
+	 * approval and are put back in front of it.
+	 */
+	private pendingPortions: Segment[] = [];
 
 	constructor(
 		public config: FinTSConfig,
@@ -196,9 +217,7 @@ export class Dialog {
 			const message = createMessage();
 			createMessage = () => this.createCurrentCustomerMessage();
 
-			const responseMessage = await this.send(message, interaction);
-			await this.handlePartedMessages(message, responseMessage, interaction);
-			const clientResponse = interaction.handleClientResponse(responseMessage);
+			const clientResponse = await this.sendAndHandle(message, interaction);
 			this.checkEnded(clientResponse);
 			this.dialogId = clientResponse.dialogId;
 			this.responses.set(interaction.segId, clientResponse);
@@ -232,6 +251,76 @@ export class Dialog {
 		}
 
 		return this.httpClient.sendMessage(message);
+	}
+
+	/**
+	 * Sends a message, collects a response the bank spreads over several messages and
+	 * lets the current interaction turn the result into a client response.
+	 */
+	private async sendAndHandle(
+		message: CustomerMessage,
+		interaction: CustomerInteraction,
+	): Promise<ClientResponse> {
+		const responseMessage = await this.send(message, interaction);
+		const decidingMessage = await this.handlePartedMessages(message, responseMessage, interaction);
+		const result = decidingMessage ?? responseMessage;
+		this.restorePendingPortions(result);
+
+		try {
+			return interaction.handleClientResponse(result);
+		} catch (error) {
+			// The bank answered, but the answer could not be processed (e.g. a statement that
+			// does not parse). The dialog is open at the bank and nobody else will end it.
+			await this.endAfterFailure(result);
+			throw error;
+		}
+	}
+
+	/** Best effort: tries to end the dialog at the bank and never hides the original error. */
+	private async endAfterFailure(lastResponse: Message): Promise<void> {
+		if (this.hasEnded) {
+			return;
+		}
+
+		this.hasEnded = true;
+
+		try {
+			this.dialogId = lastResponse.findSegment<HNHBKSegment>(HNHBK.Id)?.dialogId ?? this.dialogId;
+			this.currentInteractionIndex = this.interactions.findIndex(
+				(interaction) => interaction.segId === HKEND.Id,
+			);
+			if (this.currentInteractionIndex < 0) {
+				return;
+			}
+			await this.httpClient.sendMessage(this.createCurrentCustomerMessage());
+		} catch {
+			// the dialog will time out at the bank
+		}
+	}
+
+	/**
+	 * Puts the portions kept across an approval back in front of the result that follows
+	 * it. While the bank still asks for approval they are kept; an error discards them,
+	 * as the result will not be a complete one.
+	 */
+	private restorePendingPortions(result: Message): void {
+		const interaction = this.currentInteraction;
+		if (this.pendingPortions.length === 0 || this.asksForApproval(result)) {
+			return;
+		}
+
+		if (
+			interaction instanceof CustomerOrderInteraction &&
+			result.getHighestReturnCode() < FIRST_ERROR_CODE
+		) {
+			const segId = interaction.responseSegId;
+			const first = result.segments.findIndex((segment) => segment.header.segId === segId);
+			const trailer = result.segments.findIndex((segment) => segment.header.segId === HNHBS.Id);
+			const index = first >= 0 ? first : trailer >= 0 ? trailer : result.segments.length;
+			result.segments.splice(index, 0, ...this.pendingPortions);
+		}
+
+		this.pendingPortions = [];
 	}
 
 	private createCurrentCustomerMessage(): CustomerMessage {
@@ -358,19 +447,46 @@ export class Dialog {
 	 * response message the caller holds. Combining their payloads needs to know what the
 	 * payload means — one MT940 stream continues, a list of CAMT documents is appended —
 	 * so that step belongs to the interaction, which does it via `findAllSegments`.
+	 *
+	 * Returns the follow-up response that interrupted the collection (an error or a
+	 * request for approval), if any. It replaces the collected response as the result.
 	 */
 	private async handlePartedMessages(
 		message: CustomerMessage,
 		responseMessage: Message,
 		interaction: CustomerInteraction,
-	) {
+	): Promise<Message | undefined> {
 		// ALL of them, not just the first: one bank message may well carry several
 		// response segments. Taking only the first left the rest sitting in the tree as
 		// PARTED, where `findAllSegments` cannot see them — lost without a trace.
 		const partedSegments = responseMessage.findAllSegments<PartedSegment>(PARTED.Id);
 
-		if (partedSegments.length === 0) {
-			return;
+		// The response to a TAN message (decoupled approval, TAN entry) is decoded without
+		// placeholders, because that message does not carry the order. If the bank delivers
+		// the result of the approved order in parts, the first part sits there as a regular
+		// segment and the order is repeated with the continuation mark in a message of its own.
+		const continuesAfterTan =
+			partedSegments.length === 0 &&
+			interaction instanceof CustomerOrderInteraction &&
+			!(message instanceof CustomerOrderMessage) &&
+			// without a continuation mark in the order segment, repeating it would change nothing
+			(getSegmentDefinition(interaction.segId)?.elements.some(
+				(element) => element.name === 'continuationMark',
+			) ??
+				false) &&
+			responseMessage.hasReturnCode(3040);
+
+		if (partedSegments.length === 0 && !continuesAfterTan) {
+			return undefined;
+		}
+
+		// After a TAN message the order is built fresh and already carries its number; in every
+		// other case the message was sent once and each repetition needs the next number.
+		let requestMessage = message;
+		let needsNewNumber = true;
+		if (continuesAfterTan) {
+			requestMessage = this.createCurrentCustomerMessage();
+			needsNewNumber = false;
 		}
 
 		// The message the caller holds — every portion has to end up in THIS one, not in
@@ -378,9 +494,17 @@ export class Dialog {
 		const callersMessage = responseMessage;
 		const rawPortions = partedSegments.map((segment) => segment.rawData);
 
+		let continuations = 0;
+
 		while (responseMessage.hasReturnCode(3040)) {
+			if (++continuations > MAX_CONTINUATIONS) {
+				throw new Error(
+					`Bank still announces more data (code 3040) after ${MAX_CONTINUATIONS} continuation messages`,
+				);
+			}
+
 			const answers = responseMessage.getBankAnswers();
-			const segmentWithContinuation = message.segments.find(
+			const segmentWithContinuation = requestMessage.segments.find(
 				(s) => s.header.segId === interaction.segId,
 			) as SegmentWithContinuationMark;
 			if (!segmentWithContinuation) {
@@ -396,12 +520,27 @@ export class Dialog {
 			}
 
 			segmentWithContinuation.continuationMark = answer.params[0];
-			const hnhbkSegment = message.findSegment<HNHBKSegment>(HNHBK.Id);
-			if (!hnhbkSegment) {
-				throw new Error('HNHBK segment not found in message');
+			if (needsNewNumber) {
+				this.renumber(requestMessage);
 			}
-			hnhbkSegment.msgNr = ++this.lastMessageNumber;
-			const nextResponseMessage = await this.send(message, interaction);
+			needsNewNumber = true;
+			const nextResponseMessage = await this.send(requestMessage, interaction);
+
+			// A follow-up that is an error or asks for an approval instead of delivering data
+			// must not be hidden behind the portions received so far: it decides the result.
+			if (this.interruptsContinuation(nextResponseMessage)) {
+				if (this.asksForApproval(nextResponseMessage)) {
+					// What was collected so far belongs to the result after the approval
+					this.pendingPortions.push(
+						...(continuesAfterTan
+							? callersMessage.segments.filter((s) => s.header.segId === interaction.responseSegId)
+							: []),
+						...rawPortions.map((raw) => decode(raw)),
+					);
+				}
+				return nextResponseMessage;
+			}
+
 			rawPortions.push(
 				...nextResponseMessage
 					.findAllSegments<PartedSegment>(PARTED.Id)
@@ -413,19 +552,52 @@ export class Dialog {
 
 		// Every PARTED placeholder gives way to the decoded portions, at the position of
 		// the first one so the segment order stays intact.
-		const index = callersMessage.segments.indexOf(partedSegments[0]);
+		// When the first part was decoded already (after a TAN message), the others follow it.
+		const index = continuesAfterTan
+			? this.indexAfterLastSegment(callersMessage, interaction.responseSegId)
+			: callersMessage.segments.indexOf(partedSegments[0]);
 		const withoutPlaceholders = callersMessage.segments.filter(
 			(segment) => segment.header.segId !== PARTED.Id,
 		);
 		withoutPlaceholders.splice(index, 0, ...rawPortions.map((raw) => decode(raw)));
 		callersMessage.segments = withoutPlaceholders;
+		return undefined;
+	}
+
+	private renumber(message: CustomerMessage): void {
+		const hnhbkSegment = message.findSegment<HNHBKSegment>(HNHBK.Id);
+		if (!hnhbkSegment) {
+			throw new Error('HNHBK segment not found in message');
+		}
+		const hnhbsSegment = message.findSegment<HNHBSSegment>(HNHBS.Id);
+		if (!hnhbsSegment) {
+			throw new Error('HNHBS segment not found in message');
+		}
+		// The message number in the end segment must match the one in the header
+		hnhbkSegment.msgNr = ++this.lastMessageNumber;
+		hnhbsSegment.msgNr = hnhbkSegment.msgNr;
+	}
+
+	/** Position behind the last segment with the given id, or before the closing HNHBS. */
+	private indexAfterLastSegment(message: Message, segId: string): number {
+		const last = message.segments.map((s) => s.header.segId).lastIndexOf(segId);
+		if (last >= 0) {
+			return last + 1;
+		}
+		const trailer = message.segments.findIndex((s) => s.header.segId === HNHBS.Id);
+		return trailer >= 0 ? trailer : message.segments.length;
+	}
+
+	private interruptsContinuation(response: Message): boolean {
+		return response.getHighestReturnCode() >= FIRST_ERROR_CODE || this.asksForApproval(response);
+	}
+
+	private asksForApproval(response: Message): boolean {
+		return APPROVAL_REQUEST_CODES.some((code) => response.hasReturnCode(code));
 	}
 
 	private checkEnded(response: ClientResponse) {
-		if (
-			response.bankAnswers.some((answer) => answer.code === 100) ||
-			response.bankAnswers.some((answer) => answer.code === 9000)
-		) {
+		if (response.bankAnswers.some((answer) => DIALOG_END_CODES.includes(answer.code))) {
 			this.hasEnded = true;
 		}
 	}

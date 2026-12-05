@@ -118,11 +118,18 @@ export class Mt940Parser {
 						const entryDateString = this.tokenizer.parseNextToken(TokenType.ShortDate, false);
 						if (entryDateString) {
 							const valueYear = valueDate.getFullYear();
-							const valueMonth = valueDate.getMonth() + 1;
 							const entryMonth = parseInt(entryDateString.substring(0, 2), 10);
 							const entryDay = parseInt(entryDateString.substring(2, 4), 10);
-							const entryYear = entryMonth <= valueMonth ? valueYear : valueYear - 1;
-							entryDate = new Date(entryYear, entryMonth - 1, entryDay);
+							// The entry date has no year: take the one that puts it closest to the
+							// value date, which may be the year before or after (turn of the year).
+							entryDate = [valueYear - 1, valueYear, valueYear + 1]
+								.map((year) => new Date(year, entryMonth - 1, entryDay))
+								.reduce((nearest, candidate) =>
+									Math.abs(candidate.getTime() - valueDate.getTime()) <
+									Math.abs(nearest.getTime() - valueDate.getTime())
+										? candidate
+										: nearest,
+								);
 						} else {
 							entryDate = valueDate;
 						}
