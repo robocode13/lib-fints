@@ -226,6 +226,12 @@ export class InitDialogInteraction extends CustomerInteraction {
 
 		clientResponse.bankingInformation = this.config.bankingInformation;
 
+		// A dialog opened for a PIN/TAN management order carries only that order (FinTS
+		// PIN/TAN chapter B.4.3.1)
+		if (this.dialog?.initTanReference !== undefined) {
+			return;
+		}
+
 		if (
 			this.config.selectedTanMethod &&
 			this.config.selectedTanMethod.tanMediaRequirement > TanMediaRequirement.NotAllowed &&
