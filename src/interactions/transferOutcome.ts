@@ -62,7 +62,7 @@ export type Continuation = 'confirmation' | 'tan' | 'poll';
 export type Proposal = Continuation | 'none' | { stop: string; uncertain?: boolean };
 
 export type Outcome =
-	| { status: 'accepted' }
+	| { status: 'accepted'; confirmed: boolean }
 	| { status: Continuation }
 	| { status: 'failed'; reason: string; uncertain: boolean };
 
@@ -134,6 +134,8 @@ export class TransferEvidence {
 	refused?: string;
 
 	private executed = false;
+	/** Whether the bank itself said it executed the payment (0020, or the waiver pair) */
+	private confirmed = false;
 	/** The receipt of the payment, 0010 or 0030 */
 	private received?: number;
 	/** The reference of 3070, possibly empty */
@@ -266,6 +268,7 @@ export class TransferEvidence {
 			(carriesPayment && codes.includes(VOP_WAIVED) && codes.includes(SCA_WAIVED))
 		) {
 			this.executed = true;
+			this.confirmed = true;
 		}
 
 		if (carriesPayment || kind === 'poll') {
@@ -347,6 +350,18 @@ export class TransferEvidence {
 						PENDING.includes(code),
 				),
 		};
+
+		// The bank took the TAN for the payment without objection and received the order:
+		// that is all some banks send once the order is approved (observed at DKB: 0010 to
+		// the HKTAN of the status query, never 0020), and the order executes
+		if (
+			(kind === 'approval' || kind === 'statusQuery') &&
+			this.submissions > 0 &&
+			!this.current.contradicts &&
+			answers.some((answer) => answer.role === 'tan' && answer.code === RECEIVED)
+		) {
+			this.executed = true;
+		}
 	}
 
 	/**
@@ -393,7 +408,7 @@ export class TransferEvidence {
 						`The bank reported the transfer as executed, but its other answers contradict that; see bankAnswers. ${CHECK_ACCOUNT}`,
 						true,
 					)
-				: { status: 'accepted' };
+				: { status: 'accepted', confirmed: this.confirmed };
 		}
 
 		const reason =
