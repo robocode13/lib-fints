@@ -7,7 +7,8 @@ import type { Pain001Message } from '../pain001Builder.js';
 import type { Segment } from '../segment.js';
 import { HITAN, type HITANSegment } from '../segments/HITAN.js';
 import { HIVPP, type HIVPPSegment } from '../segments/HIVPP.js';
-import { HKCCS, type HKCCSSegment } from '../segments/HKCCS.js';
+import type { HKCCSSegment } from '../segments/HKCCS.js';
+import type { HKIPZSegment } from '../segments/HKIPZ.js';
 import { HKVPA, type HKVPASegment } from '../segments/HKVPA.js';
 import { HKVPP, type HKVPPSegment } from '../segments/HKVPP.js';
 import { HNHBK, type HNHBKSegment } from '../segments/HNHBK.js';
@@ -120,7 +121,7 @@ export function stoppedTransfer(
 }
 
 /**
- * What the bank's parameters say about Verification of Payee for HKCCS
+ * What the bank's parameters say about Verification of Payee for the order
  */
 export type VopParameters = {
 	/** The pain.002 formats to ask for, as HIVPPS lists them */
@@ -132,13 +133,14 @@ export type VopParameters = {
 
 /**
  * The order as built from the banking information: the account, the pain.001 and what
- * the bank's parameters say about HKCCS and Verification of Payee
+ * the bank's parameters say about it and Verification of Payee
  */
 export type PreparedTransfer = {
 	account: InternationalAccount;
 	pain: Pain001Message;
-	hkccsVersion: number;
-	/** Absent when the bank does not require Verification of Payee for HKCCS */
+	/** The order's segment version, of HKCCS or, for an instant transfer, HKIPZ */
+	orderVersion: number;
+	/** Absent when the bank does not require Verification of Payee for the order */
 	vopParameters?: VopParameters;
 };
 
@@ -157,7 +159,7 @@ const VOP_CODES = [3090, 3091, 3093];
 const NO_VOP_ID = 'The bank sent a Verification of Payee result without a VoP ID.';
 
 const UNANNOUNCED_CHECK =
-	'The bank reported a Verification of Payee its parameters do not announce for HKCCS; synchronize to update the bank parameters.';
+	'The bank reported a Verification of Payee its parameters do not announce for this order; synchronize to update the bank parameters.';
 
 /**
  * The state of one credit transfer across the messages of its dialog: the order, built
@@ -198,10 +200,14 @@ export class CreditTransferOrder {
 	private decided?: string;
 
 	/**
+	 * @param segId the order's segment: HKCCS, or HKIPZ for an instant transfer
 	 * @param build builds the order from the banking information as it is at the time of
 	 * the call; throws when the account, the bank or the input does not allow the transfer
 	 */
-	constructor(private readonly build: () => PreparedTransfer) {
+	constructor(
+		readonly segId: string,
+		private readonly build: () => PreparedTransfer,
+	) {
 		this.prepared = build();
 	}
 
@@ -213,8 +219,8 @@ export class CreditTransferOrder {
 		return this.prepared.pain;
 	}
 
-	get hkccsVersion(): number {
-		return this.prepared.hkccsVersion;
+	get orderVersion(): number {
+		return this.prepared.orderVersion;
 	}
 
 	get vopParameters(): VopParameters | undefined {
@@ -291,9 +297,10 @@ export class CreditTransferOrder {
 		]);
 	}
 
-	createHkccs(): HKCCSSegment {
+	/** The order itself: HKCCS and HKIPZ have the same elements */
+	createOrder(): HKCCSSegment | HKIPZSegment {
 		return {
-			header: { segId: HKCCS.Id, segNr: 0, version: this.hkccsVersion },
+			header: { segId: this.segId, segNr: 0, version: this.orderVersion },
 			account: this.account,
 			sepaDescriptor: this.pain.descriptor,
 			sepaPainMessage: this.pain.bytes,
@@ -643,7 +650,7 @@ abstract class TransferOrderInteraction extends CustomerOrderInteraction {
 }
 
 /**
- * Submits a SEPA credit transfer (HKCCS), with the Verification of Payee check
+ * Submits a SEPA credit transfer (HKCCS, or HKIPZ when instant), with the Verification of Payee check
  * request (HKVPP) in front of it when the bank requires one, or, as the confirm step,
  * sends the identical order again together with the authorisation (HKVPA) after the
  * caller has accepted the VoP result.
@@ -653,22 +660,22 @@ export class CreditTransferInteraction extends TransferOrderInteraction {
 		order: CreditTransferOrder,
 		public step: 'submit' | 'confirm',
 	) {
-		super(HKCCS.Id, order);
+		super(order.segId, order);
 	}
 
 	protected createSegments(_config: FinTSConfig): Segment[] {
 		if (this.step === 'confirm') {
-			return [this.order.createHkvpa(), this.order.createHkccs()];
+			return [this.order.createHkvpa(), this.order.createOrder()];
 		}
 
 		this.order.prepare();
-		const hkccs = this.order.createHkccs();
-		return this.order.vopParameters ? [this.order.createHkvpp(), hkccs] : [hkccs];
+		const payment = this.order.createOrder();
+		return this.order.vopParameters ? [this.order.createHkvpp(), payment] : [payment];
 	}
 
 	override needsTanSegment(tanRequired: boolean): boolean {
 		// HKVPP or HKVPA, HKTAN and the order always go together (DK VoP specification
-		// E.8.1 rules 1 and 4), whatever the BPD say about a TAN for HKCCS
+		// E.8.1 rules 1 and 4), whatever the BPD say about a TAN for the order
 		return tanRequired || !!this.order.vopParameters;
 	}
 
@@ -685,7 +692,7 @@ export class CreditTransferInteraction extends TransferOrderInteraction {
 	private evaluateSubmitWithoutVop(message: Message, base: ClientResponse): Proposal {
 		if (message.hasReturnCode(3945)) {
 			return {
-				stop: 'The bank asked for a Verification of Payee its parameters do not announce for HKCCS (3945).',
+				stop: 'The bank asked for a Verification of Payee its parameters do not announce for this order (3945).',
 			};
 		}
 

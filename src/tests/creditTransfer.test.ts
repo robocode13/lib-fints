@@ -171,6 +171,40 @@ describe('FinTSClient SEPA credit transfer', () => {
 			removeTransaction('HKVPP');
 			expect(client.canTransfer()).toBe(true);
 		});
+
+		it('checks HKIPZ, not HKCCS, for an instant transfer', async () => {
+			expect(client.canTransfer(ACCOUNT, true)).toBe(true);
+			expect(client.canTransfer('9876543210', true)).toBe(false);
+
+			removeTransaction('HKIPZ');
+			expect(client.canTransfer(ACCOUNT)).toBe(true);
+			expect(client.canTransfer(ACCOUNT, true)).toBe(false);
+			await expect(client.transfer(ACCOUNT, { ...TRANSFER, instant: true })).rejects.toThrow(
+				'SEPA instant credit transfers (HKIPZ)',
+			);
+			expect(sentOrders()).toEqual([]);
+		});
+
+		it('takes the pain.001 formats of HIIPZS for an instant transfer where the bank lists some', () => {
+			const hkipz = config.bankingInformation.bpd?.allowedTransactions.find(
+				(t) => t.transId === 'HKIPZ',
+			);
+			if (hkipz) {
+				hkipz.params = { supportedSepaFormats: ['urn:iso:std:iso:20022:tech:xsd:pain.001.002.03'] };
+			}
+			expect(client.canTransfer(ACCOUNT)).toBe(true);
+			expect(client.canTransfer(ACCOUNT, true)).toBe(false);
+		});
+
+		it('requires the payee check of an instant transfer only where HIVPPS lists HKIPZ', async () => {
+			vopParams().vopRequiredTransactions = ['HKCCS'];
+			bank.responses.push(initOk(), answer(WARNINGS, hirms(3, TAN_REQUIRED), hitan()));
+
+			expect(await client.transfer(ACCOUNT, { ...TRANSFER, instant: true })).toMatchObject({
+				requiresTan: true,
+			});
+			expect(sentOrders()[1]).toEqual(['HKIPZ', 'HKTAN']);
+		});
 	});
 
 	describe('input validation', () => {
