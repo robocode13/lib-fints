@@ -261,7 +261,26 @@ let response = await client.transfer(account, { name, iban, amount, instant });
 ```
 
 - **It is never turned into a regular transfer.** When the payee's bank can't be reached instantly, the order fails. Letting the bank fall back to a regular transfer (HKIPZ version 2) is not supported.
-- **An unclear end is `outcomeUncertain`.** When the bank reports the order as failed (3001), or asks to query its status (3045) or to check the account (3046), next to an execution, the transfer does not count as executed. The status query itself (HKIPS) is not supported.
+- **An unclear end is `outcomeUncertain`.** When the bank reports the order as failed (3001), or asks to query its status (3045) or to check the account (3046), next to an execution, the transfer does not count as executed.
+
+A bank may answer only that it is executing the transfer. An Atruvia bank did so live, although the money had arrived: the response has `outcomeUncertain` then, and `orderReference` holds the bank's reference of the order. Ask for its status with that:
+
+```typescript
+if (!response.success && response.orderReference && client.canGetInstantTransferStatus(account)) {
+  const { minWaitSeconds = 0 } =
+    client.config.getTransactionParameters<HIIPSSParameter>('HKIPS') ?? {};
+  await new Promise((resolve) => setTimeout(resolve, minWaitSeconds * 1000));
+  // like every other call it may ask for a TAN: getInstantTransferStatusWithTan()
+  const { status } = await client.getInstantTransferStatus(account, response.orderReference);
+}
+```
+
+| `status`    | Meaning                                                                                   |
+| ----------- | ----------------------------------------------------------------------------------------- |
+| `executed`  | The money is available to the payee                                                       |
+| `rejected`  | One of the banks rejected the transfer, or it failed: it may be sent again                |
+| `pending`   | The bank is still processing it: ask again later                                          |
+| `unknown`   | The bank gave no status, or one that says neither: check the account before sending again |
 
 #### Finding a transfer whose outcome is uncertain
 
@@ -417,6 +436,7 @@ The following table shows all transactions supported by the FinTSClient interfac
 | **Credit Card Statements** | `getCreditCardStatements(account: AccountRef, from?, to?)`            | Fetches credit card statements for credit card accounts                         | HKKKU, DKKKU               | ✓           | ✓                |
 | **Electronic Statements**  | `getElectronicStatements(account: AccountRef, options?)`              | Fetches the statement document from the electronic mailbox, usually a PDF       | HKEKA                      | ✓           | ✓                |
 | **SEPA Credit Transfer**   | `transfer(account: AccountRef, transfer: CreditTransfer)`             | Pre-release (`lib-fints@beta`): sends a SEPA credit transfer, executed as soon as possible or, with `instant`, as an instant one, with Verification of Payee where the bank requires it (see [SEPA credit transfers](#sepa-credit-transfers)) | HKCCS, HKIPZ, HKVPP, HKVPA | ✓           | ✓                |
+| **Instant Transfer Status** | `getInstantTransferStatus(account: AccountRef, orderReference)`      | Asks what became of an instant transfer (see [Instant transfers](#instant-transfers)) | HKIPS                      | ✓           | ✓                |
 | **TAN Method Selection**   | `selectTanMethod(tanMethodId)`                                       | Selects a TAN method by ID from available methods                               | -                          | ❌          | ❌               |
 | **TAN Media Selection**    | `selectTanMedia(tanMediaName)`                                       | Selects a specific TAN media device by name                                     | -                          | ❌          | ❌               |
 
@@ -432,6 +452,7 @@ For each account-specific transaction, the client provides corresponding `can*` 
 | `canGetCreditCardStatements(account?: AccountRef)` | Checks if credit card statements fetching is supported          |
 | `canGetElectronicStatements(account?: AccountRef)` | Checks if electronic account statements fetching is supported   |
 | `canTransfer(account?: AccountRef, instant?)`      | Checks if (instant) SEPA credit transfers are supported         |
+| `canGetInstantTransferStatus(account?: AccountRef)` | Checks if asking for the status of an instant transfer is supported |
 
 ### Transaction Parameters
 
@@ -484,6 +505,7 @@ Every transaction that supports TAN authentication has a corresponding `*WithTan
 - `getPortfolioWithTan(tanReference, tan?)`
 - `getCreditCardStatementsWithTan(tanReference, tan?)`
 - `transferWithTan(tanReference, tan?)`
+- `getInstantTransferStatusWithTan(tanReference, tan?)`
 
 The `tan` parameter can be omitted when using decoupled TAN methods.
 

@@ -5,6 +5,7 @@ import type { InternationalAccount } from '../dataGroups/InternationalAccount.js
 import type { CustomerMessage, Message } from '../message.js';
 import type { Pain001Message } from '../pain001Builder.js';
 import type { Segment } from '../segment.js';
+import { HIIPZ, type HIIPZSegment } from '../segments/HIIPZ.js';
 import { HITAN, type HITANSegment } from '../segments/HITAN.js';
 import { HIVPP, type HIVPPSegment } from '../segments/HIVPP.js';
 import type { HKCCSSegment } from '../segments/HKCCS.js';
@@ -30,6 +31,8 @@ export { extractVopResult, type VopResult, type VopResultCode } from './vopCheck
  * @property endToEndId the end-to-end reference the transfer carries: the caller's, or one
  * the library generated when the caller gave none. It is the reference to look for in the
  * account statements (`Transaction.e2eReference`).
+ * @property orderReference the bank's reference of an instant transfer, once the bank gave
+ * one; `FinTSClient.getInstantTransferStatus()` takes it
  * @property failureReason why the transfer stopped, when `success` is false
  * @property outcomeUncertain the transfer stopped and the bank may have executed it all the
  * same: check the account before sending it again
@@ -41,6 +44,7 @@ interface TransferResponseFields extends ClientResponse {
 	vop?: VopResult;
 	transferId: string;
 	endToEndId: string;
+	orderReference?: string;
 	failureReason?: string;
 	outcomeUncertain: boolean;
 	retrySafe: boolean;
@@ -183,6 +187,8 @@ export class CreditTransferOrder {
 	authorizationOnly = false;
 	/** Every bank answer to this order, and what they say became of it */
 	readonly evidence = new TransferEvidence();
+	/** The bank's reference of an instant order (HIIPZ) */
+	orderReference?: string;
 	/** The response of the latest message this order's interactions handled */
 	lastResponse?: TransferResponse;
 	/**
@@ -446,6 +452,8 @@ abstract class TransferOrderInteraction extends CustomerOrderInteraction {
 		}
 
 		base = withChallengeAfterMatch(message, base);
+		this.order.orderReference =
+			message.findSegment<HIIPZSegment>(HIIPZ.Id)?.orderReference ?? this.order.orderReference;
 
 		if (base.requiresTan && !base.tanReference) {
 			// A challenge that cannot be answered: the evidence so far decides
@@ -645,6 +653,7 @@ abstract class TransferOrderInteraction extends CustomerOrderInteraction {
 			vop: structuredClone(this.order.vopResult),
 			transferId: this.order.transferId,
 			endToEndId: this.order.pain.endToEndId,
+			orderReference: this.order.orderReference,
 		};
 	}
 }

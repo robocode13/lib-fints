@@ -301,6 +301,24 @@ describe('FinTSClient SEPA credit transfer against recorded Atruvia answers', ()
 			});
 		});
 
+		it('does not take 0020 next to the status of a rejected order (HIIPZ) for an execution', async () => {
+			await untilApproval();
+			bank.responses.push(
+				answer(
+					"HIRMG:2:2+0010::Nachricht entgegengenommen.'",
+					"HIRMS:3:2:3+0020::Auftrag ausgeführt.'",
+					"HIIPZ:4:1:3+ORDER-REFERENCE-0001++9'",
+				),
+				endOk(),
+			);
+
+			expect(await client.transferWithTan(TAN_REFERENCE)).toMatchObject({
+				success: false,
+				outcomeUncertain: true,
+				orderReference: 'ORDER-REFERENCE-0001',
+			});
+		});
+
 		it('leaves the outcome open when the bank only says that it is executing the order', async () => {
 			// Recorded live at an Atruvia bank on 2026-12-13, a close match without a TAN; the
 			// identifiers are replaced
@@ -333,6 +351,7 @@ describe('FinTSClient SEPA credit transfer against recorded Atruvia answers', ()
 				success: false,
 				outcomeUncertain: true,
 				retrySafe: false,
+				orderReference: 'ORDER-REFERENCE-0001',
 			});
 		});
 

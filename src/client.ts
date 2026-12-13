@@ -37,6 +37,10 @@ import {
 } from './interactions/electronicStatementInteraction.js';
 import type { InitResponse } from './interactions/initDialogInteraction.js';
 import {
+	InstantTransferStatusInteraction,
+	type InstantTransferStatusResponse,
+} from './interactions/instantTransferStatusInteraction.js';
+import {
 	PortfolioInteraction,
 	type PortfolioResponse,
 } from './interactions/portfolioInteraction.js';
@@ -54,6 +58,7 @@ import { HKCCS } from './segments/HKCCS.js';
 import { HKEKA } from './segments/HKEKA.js';
 import { HKEND } from './segments/HKEND.js';
 import { HKIDN } from './segments/HKIDN.js';
+import { HKIPS } from './segments/HKIPS.js';
 import { HKIPZ } from './segments/HKIPZ.js';
 import { HKKAZ } from './segments/HKKAZ.js';
 import { HKKKU } from './segments/HKKKU.js';
@@ -725,6 +730,47 @@ export class FinTSClient {
 	}
 
 	/**
+	 * Checks if the bank supports asking for the status of an instant transfer (HKIPS)
+	 * @param account when the account number is provided, checks if the account supports it
+	 */
+	canGetInstantTransferStatus(account?: AccountRef): boolean {
+		return account
+			? this.config.isAccountTransactionSupported(account, HKIPS.Id)
+			: this.config.isTransactionSupported(HKIPS.Id);
+	}
+
+	/**
+	 * Asks the bank what became of an instant transfer, for example after `outcomeUncertain`.
+	 * It only reads. Banks want some time between the order and the question: see
+	 * `minWaitSeconds` in the parameters of HKIPS (HIIPSS).
+	 * @param account - the account the transfer was sent from
+	 * @param orderReference - the `orderReference` of the transfer response
+	 * @returns the status response; only the status `rejected` means that the transfer may be
+	 * sent again
+	 */
+	async getInstantTransferStatus(
+		account: AccountRef,
+		orderReference: string,
+	): Promise<InstantTransferStatusResponse> {
+		return this.startCustomerOrderInteraction(
+			new InstantTransferStatusInteraction(account, orderReference),
+		);
+	}
+
+	/**
+	 * Continues the status request when a TAN is required
+	 * @param tanReference The TAN reference provided in the first call's response
+	 * @param tan The TAN entered by the user, can be omitted if a decoupled TAN method is used
+	 * @returns the status response
+	 */
+	async getInstantTransferStatusWithTan(
+		tanReference: string,
+		tan?: string,
+	): Promise<InstantTransferStatusResponse> {
+		return this.continueCustomerInteractionWithTan([HKIPS.Id], tanReference, tan);
+	}
+
+	/**
 	 * @param initTanReference the order a PIN/TAN management dialog's initialisation refers
 	 * to in its HKTAN (see Dialog.initTanReference)
 	 */
@@ -1100,6 +1146,7 @@ export class FinTSClient {
 			vop: structuredClone(order.vopResult),
 			transferId: order.transferId,
 			endToEndId: order.pain.endToEndId,
+			orderReference: order.orderReference,
 		};
 	}
 

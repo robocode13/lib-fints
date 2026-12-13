@@ -14,8 +14,8 @@ export type HKIPZSegment = HKCCSSegment;
  * whether the bank may turn the order into a regular transfer when the payee's bank cannot
  * be reached; it is not implemented, so an order is either executed instantly or not at all.
  *
- * The bank may answer with HIIPZ, a reference for the status request HKIPS; neither is
- * implemented, the return codes decide.
+ * The bank may answer with HIIPZ, a reference for the status request HKIPS. The return
+ * codes still decide what became of the order.
  */
 export class HKIPZ extends SegmentDefinition {
 	static Id = 'HKIPZ';

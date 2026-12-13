@@ -1,6 +1,7 @@
 import { TanProcess } from '../codes.js';
 import type { CustomerMessage, Message } from '../message.js';
 import type { Segment } from '../segment.js';
+import { HIIPZ, type HIIPZSegment } from '../segments/HIIPZ.js';
 import { type Answer, HIRMG, type HIRMGSegment } from '../segments/HIRMG.js';
 import { HIRMS, type HIRMSSegment } from '../segments/HIRMS.js';
 import { HKCCS } from '../segments/HKCCS.js';
@@ -9,6 +10,8 @@ import { HKTAN, type HKTANSegment } from '../segments/HKTAN.js';
 import { HKVPA } from '../segments/HKVPA.js';
 import { HKVPP } from '../segments/HKVPP.js';
 import { HNHBK, type HNHBKSegment } from '../segments/HNHBK.js';
+
+import { instantTransferStatus } from './instantTransferStatusInteraction.js';
 
 /**
  * What a bank answer to a message of a transfer is about: the payment (HKCCS; here and
@@ -120,7 +123,7 @@ const ROLES: Record<string, AnswerRole> = {
  * The decision is fixed:
  * 1. Execution of the payment (0020 to it, or 3091 with 3076 in the answer to the order)
  *    means executed; if the same answer contradicts it, for an instant order also with
- *    3001, 3045 or 3046, uncertain.
+ *    3001, 3045, 3046 or a status of a rejected order (HIIPZ), uncertain.
  * 2. An error ends the transfer: uncertain while anything allows that the bank executes
  *    the payment (a receipt, 3070, a hold, an open approval, an authorisation sent, the
  *    waiver pair, a duplicate, an HKVPA rejection that admits execution) or with 9000,
@@ -351,6 +354,9 @@ export class TransferEvidence {
 			contradicts:
 				!!unreadable ||
 				tanRequested ||
+				message
+					.findAllSegments<HIIPZSegment>(HIIPZ.Id)
+					.some((hiipz) => instantTransferStatus(hiipz.status) === 'rejected') ||
 				codes.some(
 					(code) =>
 						code >= STATUS_INDIFFERENT ||

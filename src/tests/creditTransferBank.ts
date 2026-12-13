@@ -110,6 +110,12 @@ export function createBankingInformation(): BankingInformation {
 			allowedTransactions: [
 				{ transId: 'HKCCS', versions: [1], tanRequired: true },
 				{ transId: 'HKIPZ', versions: [1], tanRequired: true, params: {} },
+				{
+					transId: 'HKIPS',
+					versions: [1],
+					tanRequired: false,
+					params: { minWaitSeconds: 35, supportedSepaFormats: ['sepade:xsd:pain.001.001.09.xsd'] },
+				},
 				{ transId: 'HKVPP', versions: [1], tanRequired: false, params: { ...VOP_PARAMS } },
 				{ transId: 'HKVPA', versions: [1], tanRequired: false },
 				{
@@ -166,6 +172,7 @@ export function createBankingInformation(): BankingInformation {
 					allowedTransactions: [
 						{ transId: 'HKCCS', numSignatures: 1 },
 						{ transId: 'HKIPZ', numSignatures: 1 },
+						{ transId: 'HKIPS', numSignatures: 1 },
 						{ transId: 'HKSAL', numSignatures: 1 },
 					],
 				},
