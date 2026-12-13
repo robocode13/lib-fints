@@ -142,6 +142,146 @@ see also the `decoupled` property on the `TanMethod` object for related paramete
 
 For chipTAN methods the bank sends the challenge data for the TAN generator in the HITAN segment. The response exposes it unchanged as `tanChallengeHhdUc` (a string with the HHD 1.3/1.4 start code and data elements), so that a client can render the optical flicker animation; `tanPhoto` only applies to photoTAN banks that put an image container into the same field.
 
+### SEPA credit transfers
+
+Until transfers were added, this library only read data from the bank. Three methods change that: `transfer()` starts a payment, and its first call can already be final, because a bank may execute the transfer without asking for a confirmation or a TAN; `confirmTransfer()` and `transferWithTan()` can authorise a payment that is pending. All other methods only read, so an application that never calls these three never sends an order that moves money.
+
+A transfer is a single SEPA credit transfer (HKCCS), executed as soon as possible. Where the bank requires Verification of Payee (VoP) for transfers, as all banks in the euro area must since October 2025, the bank first checks the payee's name against the IBAN, and the application gets the result before the transfer can be executed. The bank may ask for a decision or a TAN in any order, and more than once (a TAN for the login first, a decision after a TAN), so the application asks again after every call for as long as either flag is set:
+
+```typescript
+if (!client.canTransfer(account)) {
+  return;
+}
+
+// saved before the call, so that the transfer can be found even if the call never returns
+const endToEndId = 'INVOICE-2026-001';
+await savePayment({ endToEndId, status: 'sending' });
+
+let response = await client.transfer(account, {
+  name: 'Max Mustermann',
+  iban: 'DE02120300000000202051',
+  amount: 42.5,
+  purpose: 'Invoice 2026-001',
+  endToEndId,
+});
+
+while (response.success && (response.requiresVopConfirmation || response.requiresTan)) {
+  if (response.requiresVopConfirmation) {
+    const vop = response.vop!;
+    console.log(`Verification of Payee: ${vop.result}`);
+    if (vop.suggestedName) {
+      console.log(`The payee's bank holds the name ${vop.suggestedName}`);
+    }
+    // the bank's notices must be shown before the user decides: those of the
+    // payment status report start with the result code they are about
+    for (const line of vop.paymentStatusReport?.groupReasons ?? []) {
+      console.log(line.replace(/^[A-Z]{4} /, ''));
+    }
+    if (vop.notice) {
+      console.log(vop.notice);
+    }
+
+    if ((await rl.question('Send the transfer anyway? (yes/no) ')) !== 'yes') {
+      const cancelled = await client.cancelTransfer(response.transferId);
+      if (!cancelled) {
+        return; // cancelled elsewhere already
+      }
+      response = cancelled;
+      break;
+    }
+    response = await client.confirmTransfer(response.transferId);
+  } else {
+    // with a decoupled TAN method, the user approves in the app and just presses enter
+    const tan = await rl.question(response.tanChallenge + ': ');
+    response = await client.transferWithTan(response.tanReference!, tan || undefined);
+  }
+}
+
+if (response.success) {
+  console.log(`The bank accepted the transfer ${response.endToEndId}`);
+} else if (response.retrySafe) {
+  // the bank did not execute it: it may be sent again
+  console.log(response.failureReason, response.bankAnswers);
+} else {
+  // outcomeUncertain: the bank may have executed it
+  console.log('The bank may have executed the transfer; check the account before sending it again');
+}
+```
+
+Each call returns a `TransferResponse`:
+
+| Response                                   | Meaning                                                                 | Next call                               |
+| ------------------------------------------ | ----------------------------------------------------------------------- | --------------------------------------- |
+| `success` and `requiresVopConfirmation`    | The bank has checked the payee and waits for a decision; see `vop`      | `confirmTransfer(transferId)` or `cancelTransfer(transferId)` |
+| `success` and `requiresTan`                | The bank asks for the TAN                                               | `transferWithTan()` or `cancelTransfer(transferId)` |
+| `success`, neither flag                    | The bank reports the transfer as executed (0020, or 3091 with 3076)    | -                                       |
+| `success: false` and `retrySafe`           | The transfer stopped and the bank did not execute it: it rejected the order, the order never reached it, or the payee check or the caller ended it; `failureReason` and `bankAnswers` say why | It may be sent again                   |
+| `success: false` and `outcomeUncertain`    | The bank may have executed the transfer without confirming it: the order went out and an answer got lost (`error` has the cause); it received the order (0010, 0030, 3070), holds it for an approval or waived the checks (3091 with 3076), and a later step failed or timed out; or it answered 9000, reported a duplicate (9390) or an authorisation of an order that may have been executed already (9210); or it reported an execution its other answers contradict | Check the account before sending it again |
+
+`TransferResponse` is a union of `TransferAccepted` (`success`), `TransferRejected` (`retrySafe`) and `TransferUncertain` (`outcomeUncertain`), so TypeScript makes a caller narrow it before reading how a transfer ended. A failure is safe to send again only with `retrySafe`; anything else means not without checking the account.
+
+The transfer is done only when `success` is true and neither `requiresTan` nor `requiresVopConfirmation` is.
+
+The result in `vop`:
+
+| `vop.result`    | Code | Meaning                                                                                  |
+| --------------- | ---- | ---------------------------------------------------------------------------------------- |
+| `match`         | RCVC | The name matches the account                                                             |
+| `closeMatch`    | RVMC | The name almost matches; `suggestedName` is the name the payee's bank holds              |
+| `noMatch`       | RVNM | The name does not match                                                                  |
+| `notApplicable` | RVNA | The check was not possible, for example because the payee's bank does not take part     |
+
+`vop.notice` is the bank's explanation of what authorising a transfer despite a deviation means; the DK specification requires showing it before the user decides. Authorising anyway may send the money to someone else, and the payer's bank is then not liable for that. A bank that sends a payment status report (pain.002) may put its notices into the report instead, as the lines of `vop.paymentStatusReport.groupReasons`, each starting with the result code it is about; show them as well.
+
+Things to know before using it:
+
+- **Nothing is confirmed automatically.** The library never calls `confirmTransfer()` itself. For a match, banks usually ask for the TAN straight away; a bank that still asks for a confirmation of a match may be confirmed by the application without asking the user again. Every other result needs the user's decision.
+- **The first call can be final.** A bank may execute the transfer without a confirmation and without a TAN, for example after a match when it requires no strong authentication (codes 3091 and 3076). Call `transfer()` only once the user has decided to send the money.
+- **Input is checked, never changed.** `transfer()` throws a `SepaValidationError` naming the `field` before anything is sent (its message never repeats the value, so that it can be logged): the IBAN (its characters, the length for its country and the check digits), the BIC, the amount (positive, at most two decimal places, at most 999,999,999.99 EUR), the lengths and the allowed characters. Nothing is transliterated or shortened.
+- **Unexpected answers stop the transfer.** An unknown result code, a missing VoP ID, a payment status report that is about another order or contradicts itself, a TAN challenge without its reference, or another answer the library does not expect ends the transfer with `success: false` and the bank answers, instead of guessing.
+- **The order goes to the bank once.** The only time it is sent again is with the confirmation of a payee check result (HKVPA with the order, as the DK specification has it), once, and only while the bank holds nothing of the first one that it could execute. Whatever else would send it again ends the transfer with `outcomeUncertain` instead.
+- **A decision holds for its result only.** When the bank sends a different payee check result after the user decided on one, with a TAN or a confirmation, the transfer ends instead of asking again: unexecuted where the bank holds nothing it could execute, otherwise with `outcomeUncertain`. Changing the `vop` of a response changes nothing.
+- **A TAN goes out with the TAN method of its challenge.** `confirmTransfer()` and `transferWithTan()` throw without sending anything when no TAN method of version 6 or later is selected, or, for a TAN, when it is not the method the challenge was issued for; the transfer stays pending, so select the method again and repeat the call.
+- **A lost answer leaves the outcome open.** If, for example, the connection fails while the order is at the bank, the bank may have executed it. When the order has gone out and an answer gets lost or can't be read, the response has `outcomeUncertain`, the answers so far and the cause in `error`; a failure before the order went out is a failed response with `retrySafe`. Nothing that happens with the bank is thrown. Check the account before sending an uncertain transfer again: sending it again is a new payment, even with the same `endToEndId`, and nothing stops the bank from executing both. Protecting against sending it twice is up to the application.
+- **Every transfer has an `endToEndId`.** Without one of the caller's, the library generates a unique one (32 hexadecimal digits). Every response returns it, so that the transfer can be looked up in the statements (see below).
+- **One transfer at a time.** A client handles one transfer at a time, in its own dialog, which stays open while the client waits for the decision or the TAN. Banks end idle dialogs after some minutes. Every response carries the `transferId` of its transfer; `confirmTransfer()` and `cancelTransfer()` take it, and `transferWithTan()` takes only the `tanReference` of the challenge outstanding, so that a late decision cannot act on another transfer. A call made while the previous one still waits for the bank throws without sending anything.
+- **Cancelling ends the dialog.** `cancelTransfer()` resolves with the transfer's response: `retrySafe` when the order was not sent yet, or when the bank confirmed the end of the dialog and nothing it said allows that it executes the order; otherwise `outcomeUncertain`, for example when an approval in the app may still be open.
+- **Synchronize once after upgrading.** A `bankingInformation` saved by an earlier release of this library lacks the bank's Verification of Payee parameters (HIVPPS), and `canTransfer()` stays false without them. `synchronize()` then asks the bank for its whole BPD again, keeping the system ID; persist the updated `bankingInformation` afterwards.
+- **Asynchronous checks are polled for up to 60 seconds.** Some banks deliver the VoP result only after a while; `transfer()` waits as long as the bank says before asking again, and stops the transfer with `outcomeUncertain` when it would have to wait more than 60 seconds in total, since the bank has the order and may still execute it.
+
+#### Finding a transfer whose outcome is uncertain
+
+After `outcomeUncertain`, look for the transfer's `endToEndId` in the account's statements before deciding to send it again:
+
+```typescript
+const today = new Date();
+let statements = await client.getAccountStatements(account, today, today);
+while (statements.success && statements.requiresTan) {
+  const tan = await rl.question(statements.tanChallenge + ': ');
+  statements = await client.getAccountStatementsWithTan(statements.tanReference!, tan || undefined);
+}
+const booked = statements.success
+  ? statements.statements
+      .flatMap((statement) => statement.transactions)
+      .find((transaction) => transaction.e2eReference === endToEndId)
+  : undefined;
+```
+
+What to keep in mind:
+
+- **Save your own reference before calling `transfer()`.** If the process stops during the call, the response with the generated `endToEndId` is lost, so give the transfer an `endToEndId` of your own and store it first, as in the example above.
+- **Not finding it proves nothing.** Some banks don't show the end-to-end reference on the payer's side, and a transfer may show only once the bank has booked it, which can take until the next business day. Look for the amount, the payee's IBAN and the date as well, and ask the user to check the account in the bank's app when in doubt.
+- **Finding it settles it.** A booking with the transfer's `endToEndId` is the transfer; don't send it again.
+
+The transfer flow has run live against two banks, with small amounts:
+
+- **A Sparkasse:** a transfer between two accounts of the same holder at the same Sparkasse. The bank accepted the check in front of the order (HKVPP, HKCCS, HKTAN) and executed the transfer right away, without a TAN and without a payee check result (`vop.result` is `notApplicable`).
+- **A Volksbank (Atruvia), with a decoupled TAN method:** a transfer to the payer's own account and one to another payee, both with a matching name. In both, the bank delivered the match on the first poll and waited for a decision on it (`requiresVopConfirmation`), and `confirmTransfer()` (HKVPA, HKCCS, HKTAN) executed the transfer: without a TAN for the own account, after the approval in the app for the other payee.
+
+No live run has seen a close match, a mismatch, a TAN entered by hand or a bank that is still waiting for the approval in the app. The rest of the behaviour of individual banks comes from the DK specification and from what other FinTS libraries report, and it is tested against mocked bank answers. Reports from other banks are welcome.
+
+The pain.001 builder (`buildPain001()`) and the pain.002 parser (`parsePain002()`) are exported for applications that need them on their own.
+
 ### Starting a session from saved banking information
 
 As mentioned earlier there is a second way to initialize the `FinTSClient` with a `FinTSConfig` when you already performed a synchronization in a previous session and this is by providing the `bankingInformation` object received from previous uses. This `bankingInformation` object, which contains the general bank (BPD) and accounts information (UPD), should be persisted after a session and reloaded in the next session.
@@ -214,6 +354,8 @@ If the built-in parser cannot process a statement, the response has `success: fa
 
 What goes wrong with the bank comes back as a response, never as an exception: check `response.success`. If the bank answered with a problem, see `response.bankAnswers`. If the exchange itself failed (network error, timeout, a failing HTTP status, an unreadable or protocol-breaking answer) or the answer could not be processed (for example a statement that does not parse), `success` is `false` and `response.error` has a `message` and the original error as `cause` (for a failure of the exchange the underlying error, such as the `TimeoutError`; for a protocol problem without one, the `BankCommunicationError` itself). The response's `statements` and `rawDocuments` are empty lists if nothing was received. This also applies when a later message of the same dialog fails or is refused by the bank before or during the order, such as HKSPA after the login or a failed TAN continuation: the call's response then has `success: false`, that message's bank answers added to `bankAnswers` and its `error` if it has one, and keeps what was received. A dialog that failed this way is ended; start a new one for the next call. A failure of the final HKEND does not change the result; the dialog has ended either way. The same goes for HKSPA in `synchronize()`: it only adds the SEPA data of the accounts, and some banks (ING) refuse it in the first synchronization, so `success` stays `true` and the refusal is in `bankAnswers`.
 
+For transfers, a failed response also says whether the bank may have executed the order: `outcomeUncertain` once the order went out, `retrySafe` when it did not execute it (see "SEPA credit transfers" above).
+
 Mistakes in how the library is used are thrown: missing or invalid configuration, calls in the wrong order (for example continuing a dialog that has ended), an unsupported transaction or account, and invalid data that cannot be encoded.
 
 ### Debugging
@@ -260,6 +402,7 @@ The following table shows all transactions supported by the FinTSClient interfac
 | **Portfolio**              | `getPortfolio(account: AccountRef, currency?, priceQuality?, maxEntries?)` | Fetches securities portfolio information for depot accounts                  | HKWPD                      | ✓           | ✓                |
 | **Credit Card Statements** | `getCreditCardStatements(account: AccountRef, from?, to?)`            | Fetches credit card statements for credit card accounts                         | HKKKU, DKKKU               | ✓           | ✓                |
 | **Electronic Statements**  | `getElectronicStatements(account: AccountRef, options?)`              | Fetches the statement document from the electronic mailbox, usually a PDF       | HKEKA                      | ✓           | ✓                |
+| **SEPA Credit Transfer**   | `transfer(account: AccountRef, transfer: CreditTransfer)`             | Sends a SEPA credit transfer, executed as soon as possible, with Verification of Payee where the bank requires it (see [SEPA credit transfers](#sepa-credit-transfers)) | HKCCS, HKVPP, HKVPA        | ✓           | ✓                |
 | **TAN Method Selection**   | `selectTanMethod(tanMethodId)`                                       | Selects a TAN method by ID from available methods                               | -                          | ❌          | ❌               |
 | **TAN Media Selection**    | `selectTanMedia(tanMediaName)`                                       | Selects a specific TAN media device by name                                     | -                          | ❌          | ❌               |
 
@@ -274,6 +417,7 @@ For each account-specific transaction, the client provides corresponding `can*` 
 | `canGetPortfolio(account?: AccountRef)`            | Checks if portfolio information fetching is supported           |
 | `canGetCreditCardStatements(account?: AccountRef)` | Checks if credit card statements fetching is supported          |
 | `canGetElectronicStatements(account?: AccountRef)` | Checks if electronic account statements fetching is supported   |
+| `canTransfer(account?: AccountRef)`                | Checks if SEPA credit transfers are supported                   |
 
 ### Transaction Parameters
 
@@ -325,14 +469,17 @@ Every transaction that supports TAN authentication has a corresponding `*WithTan
 - `getAccountStatementsWithTan(tanReference, tan?)`
 - `getPortfolioWithTan(tanReference, tan?)`
 - `getCreditCardStatementsWithTan(tanReference, tan?)`
+- `transferWithTan(tanReference, tan?)`
 
 The `tan` parameter can be omitted when using decoupled TAN methods.
+
+A transfer can also stop for the user's decision on the Verification of Payee result, before any TAN; `confirmTransfer(transferId)` and `cancelTransfer(transferId)` continue it from there (see [SEPA credit transfers](#sepa-credit-transfers)).
 
 ## Limitations
 
 - Only FinTS 3.0 is supported (older versions may not work)
 - Only PIN/TAN security is supported (including decoupled TAN methods)
-- No support for payment transactions or transfers yet
+- The only payment is a single SEPA credit transfer executed as soon as possible; instant payments (HKIPZ), batch transfers (HKCCM), scheduled transfers (HKCSE), standing orders and direct debits are not supported yet
 
 Implementing further transactions should be straight forward and contributions are highly appreciated
 
@@ -346,7 +493,7 @@ Implementing further transactions should be straight forward and contributions a
 ## Built With
 
 - [Typescript](https://www.typescriptlang.org/) - Programming Language
-- [fast-xml-parser](https://github.com/NaturalIntelligence/fast-xml-parser) - XML parsing for CAMT statements
+- [fast-xml-parser](https://github.com/NaturalIntelligence/fast-xml-parser) - XML parsing for CAMT statements and pain.002 payment status reports
 - [Vitest](https://vitest.dev/) - Testing Framework
 - [pnpm](https://pnpm.io/) - Package manager
 
