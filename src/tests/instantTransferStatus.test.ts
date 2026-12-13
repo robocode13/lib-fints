@@ -126,6 +126,24 @@ describe('FinTSClient.getInstantTransferStatus', () => {
 		});
 	});
 
+	it('reads the answer of an Atruvia bank', async () => {
+		// Recorded live on 2026-12-13; account, references and document are replaced
+		bank.responses.push(
+			initOk(),
+			answer(
+				"HIRMG:3:2+0010::Nachricht entgegengenommen.'",
+				"HIRMS:4:2:3+0020::*Abfrage SEPA-Instant Payment Status erfolgreich.'",
+				`HIIPS:5:1:3+DE89370400440532013000:COBADEFFXXX:${ACCOUNT}::280:12030000+sepade?:xsd?:pain.001.001.09.xsd+@11@<Document/>+${REFERENCE}+4+7'`,
+			),
+			endOk(),
+		);
+
+		expect(await client.getInstantTransferStatus(ACCOUNT, REFERENCE)).toMatchObject({
+			success: true,
+			status: 'executed',
+		});
+	});
+
 	it.each([
 		['a rejected order', hiips('9'), '0020::ok', 'rejected'],
 		['an order to be asked for again', hiips('7'), '3045::Statusabfrage erneut', 'pending'],
