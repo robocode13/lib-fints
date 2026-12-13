@@ -201,6 +201,11 @@ while (response.success && (response.requiresVopConfirmation || response.require
 
 if (response.success) {
   console.log(`The bank accepted the transfer ${response.endToEndId}`);
+
+  if (!response.executionConfirmed) {
+    // the bank only received it (0010), as DKB does after the TAN: it executes it without
+    // saying so, look for the endToEndId in the statements
+  }
 } else if (response.retrySafe) {
   // the bank did not execute it: it may be sent again
   console.log(response.failureReason, response.bankAnswers);
@@ -216,7 +221,7 @@ Each call returns a `TransferResponse`:
 | ------------------------------------------ | ----------------------------------------------------------------------- | --------------------------------------- |
 | `success` and `requiresVopConfirmation`    | The bank has checked the payee and waits for a decision; see `vop`      | `confirmTransfer(transferId)` or `cancelTransfer(transferId)` |
 | `success` and `requiresTan`                | The bank asks for the TAN                                               | `transferWithTan()` or `cancelTransfer(transferId)` |
-| `success`, neither flag                    | The bank reports the transfer as executed (0020, or 3091 with 3076)    | -                                       |
+| `success`, neither flag                    | The bank has the transfer and executes it. `executionConfirmed` is true when it said so (0020, or 3091 with 3076), false when it only acknowledged the order after the TAN (0010), as DKB does | -                                       |
 | `success: false` and `retrySafe`           | The transfer stopped and the bank did not execute it: it rejected the order, the order never reached it, or the payee check or the caller ended it; `failureReason` and `bankAnswers` say why | It may be sent again                   |
 | `success: false` and `outcomeUncertain`    | The bank may have executed the transfer without confirming it: the order went out and an answer got lost (`error` has the cause); it received the order (0010, 0030, 3070), holds it for an approval or waived the checks (3091 with 3076), and a later step failed or timed out; or it answered 9000, reported a duplicate (9390) or an authorisation of an order that may have been executed already (9210); or it reported an execution its other answers contradict | Check the account before sending it again |
 

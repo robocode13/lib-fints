@@ -1393,6 +1393,7 @@ describe('FinTSClient SEPA credit transfer', () => {
 				success: boolean;
 				outcomeUncertain: boolean;
 				requiresVopConfirmation?: boolean;
+				executionConfirmed?: boolean;
 			};
 			/** How often HKCCS goes out, once unless given */
 			payments?: number;
@@ -1468,6 +1469,15 @@ describe('FinTSClient SEPA credit transfer', () => {
 				expected: { success: false, outcomeUncertain: false },
 				reason: /3958/,
 			},
+			'0010 to the HKTAN once the decoupled approval is given (DKB)': {
+				decoupled: true,
+				answers: [
+					answer(OK, hirms(5, TAN_REQUIRED), hivppSingle('RCVC'), hitan()),
+					answer(OK, hirms(4, RECEIVED), hitan('TAN-REF-1', 'S')),
+				],
+				next: 'tan',
+				expected: { success: true, outcomeUncertain: false, executionConfirmed: false },
+			},
 			'a TAN answered with 3040 alone': {
 				answers: [matchWithTan(), answer(WARNINGS, hirms(3, '3040::Weitere Informationen.:MORE'))],
 				next: 'tan',
@@ -1481,7 +1491,7 @@ describe('FinTSClient SEPA credit transfer', () => {
 			'0020 to an order without check': {
 				withoutCheck: true,
 				answers: [answer(OK, hirms(3, EXECUTED))],
-				expected: { success: true, outcomeUncertain: false },
+				expected: { success: true, outcomeUncertain: false, executionConfirmed: true },
 			},
 			'R7a: 0010 alone to an order without check is no execution': {
 				withoutCheck: true,
