@@ -39,9 +39,9 @@ export class MockHttpClient {
 	async sendMessage(message: CustomerMessage) {
 		message.encode();
 		bank.sent.push(message);
-		const order = message.segments.find((segment) => segment.header.segId === 'HKCCS') as
-			| HKCCSSegment
-			| undefined;
+		const order = message.segments.find((segment) =>
+			['HKCCS', 'HKIPZ'].includes(segment.header.segId),
+		) as HKCCSSegment | undefined;
 		bank.orderMessageId =
 			/<MsgId>([^<]*)<\/MsgId>/.exec(order?.sepaPainMessage ?? '')?.[1] ?? bank.orderMessageId;
 
@@ -94,7 +94,7 @@ export const VOP_PARAMS: HIVPPSParameter = {
 	batchWithSingleOrderAllowed: false,
 	entryCountAllowed: false,
 	supportedReportFormats: 'urn:iso:std:iso:20022:tech:xsd:pain.002.001.10',
-	vopRequiredTransactions: ['HKCCS'],
+	vopRequiredTransactions: ['HKCCS', 'HKIPZ'],
 };
 
 export function createBankingInformation(): BankingInformation {
@@ -109,6 +109,13 @@ export function createBankingInformation(): BankingInformation {
 			bankName: 'Example Bank',
 			allowedTransactions: [
 				{ transId: 'HKCCS', versions: [1], tanRequired: true },
+				{ transId: 'HKIPZ', versions: [1], tanRequired: true, params: {} },
+				{
+					transId: 'HKIPS',
+					versions: [1],
+					tanRequired: false,
+					params: { minWaitSeconds: 35, supportedSepaFormats: ['sepade:xsd:pain.001.001.09.xsd'] },
+				},
 				{ transId: 'HKVPP', versions: [1], tanRequired: false, params: { ...VOP_PARAMS } },
 				{ transId: 'HKVPA', versions: [1], tanRequired: false },
 				{
@@ -164,6 +171,8 @@ export function createBankingInformation(): BankingInformation {
 					holder1: 'Erika Mustermann',
 					allowedTransactions: [
 						{ transId: 'HKCCS', numSignatures: 1 },
+						{ transId: 'HKIPZ', numSignatures: 1 },
+						{ transId: 'HKIPS', numSignatures: 1 },
 						{ transId: 'HKSAL', numSignatures: 1 },
 					],
 				},

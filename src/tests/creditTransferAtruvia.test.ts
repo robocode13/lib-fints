@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FinTSClient } from '../client.js';
 import { FinTSConfig } from '../config.js';
+import type { HKIPZSegment } from '../segments/HKIPZ.js';
+import type { HKTANSegment } from '../segments/HKTAN.js';
 import type { HKVPASegment } from '../segments/HKVPA.js';
 import type { HKVPPSegment } from '../segments/HKVPP.js';
 import {
@@ -242,6 +244,166 @@ describe('FinTSClient SEPA credit transfer against recorded Atruvia answers', ()
 			requiresTan: false,
 			requiresVopConfirmation: true,
 			vop: { result: 'noMatch' },
+		});
+	});
+
+	describe('instant (HKIPZ)', () => {
+		const INSTANT = { ...TRANSFER, instant: true };
+
+		/** The order up to the challenge, with the same answers as for HKCCS */
+		async function untilApproval() {
+			bank.responses.push(initOk(), pollingNeeded(), matchToConfirm(), confirmed());
+			const first = await client.transfer(ACCOUNT, INSTANT);
+			expect(first).toMatchObject({ requiresVopConfirmation: true, vop: { result: 'match' } });
+			expect(await client.confirmTransfer(first.transferId)).toMatchObject({ requiresTan: true });
+		}
+
+		it('runs through the same flow, with HKIPZ in place of HKCCS', async () => {
+			await untilApproval();
+			bank.responses.push(executed(), endOk());
+			const done = await client.transferWithTan(TAN_REFERENCE);
+
+			expect(done).toMatchObject({ success: true, requiresTan: false, outcomeUncertain: false });
+			expect(sentOrders()).toEqual([
+				['HKIDN', 'HKVVB', 'HKTAN'],
+				['HKVPP', 'HKIPZ', 'HKTAN'],
+				['HKVPP'],
+				['HKVPA', 'HKIPZ', 'HKTAN'],
+				['HKTAN'],
+				['HKEND'],
+			]);
+			// The TAN is for the instant order, and the confirmation sends the identical one
+			expect(bank.sent[1].findSegment<HKTANSegment>('HKTAN')?.segId).toBe('HKIPZ');
+			const pain = bank.sent[1].findSegment<HKIPZSegment>('HKIPZ')?.sepaPainMessage;
+			expect(pain).toContain('<LclInstrm><Cd>INST</Cd></LclInstrm>');
+			expect(bank.sent[3].findSegment<HKIPZSegment>('HKIPZ')?.sepaPainMessage).toBe(pain);
+		});
+
+		it.each([
+			'3001::Auftrag fehlgeschlagen.',
+			'3045::SEPA-Instant Payment Statusabfrage HKIPS veranlassen.',
+			'3046::Überprüfen Sie Ihre Umsätze.',
+		])('does not take 0020 next to %s for an execution', async (code) => {
+			await untilApproval();
+			bank.responses.push(
+				answer(
+					"HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Warnungen/Hinweise.'",
+					`HIRMS:3:2:3+0020::Auftrag ausgeführt.+${code}'`,
+					`HITAN:4:7:3+S++${TAN_REFERENCE}'`,
+				),
+				endOk(),
+			);
+
+			expect(await client.transferWithTan(TAN_REFERENCE)).toMatchObject({
+				success: false,
+				outcomeUncertain: true,
+				retrySafe: false,
+			});
+		});
+
+		it('leaves the outcome open when the bank is executing the order after the approval in the app', async () => {
+			// Recorded live at an Atruvia bank on 2026-12-13; the identifiers are replaced
+			const inExecution = (...codes: string[]) =>
+				answer(
+					"HIRMG:3:2+0010::Nachricht entgegengenommen.'",
+					`HIRMS:4:2:3+${codes.join('+')}'`,
+					`HITAN:5:7:3+S++${TAN_REFERENCE}'`,
+					"HIIPZ:6:1:3+ORDER-REFERENCE-0001'",
+				);
+			const APPROVED = '0900::Freigabe erfolgreich';
+
+			await untilApproval();
+			bank.responses.push(
+				inExecution(
+					'0010::*Ihr SEPA-Auftrag befindet sich in Ausführung - Bitte Umsätze prüfen.',
+					APPROVED,
+				),
+				endOk(),
+			);
+			const response = await client.transferWithTan(TAN_REFERENCE);
+
+			expect(response).toMatchObject({
+				success: false,
+				outcomeUncertain: true,
+				orderReference: 'ORDER-REFERENCE-0001',
+			});
+			// The approval has been given, so the reason must not ask for it
+			expect(response.failureReason).toContain('was sent the authorisation');
+
+			// Constructed: an error next to the approval does not make it safe to send again
+			bank.sent = [];
+			await untilApproval();
+			bank.responses.push(inExecution('9010::Fehler', APPROVED), endOk());
+			expect(await client.transferWithTan(TAN_REFERENCE)).toMatchObject({
+				success: false,
+				outcomeUncertain: true,
+				retrySafe: false,
+			});
+		});
+
+		it('does not take 0020 next to the status of a rejected order (HIIPZ) for an execution', async () => {
+			await untilApproval();
+			bank.responses.push(
+				answer(
+					"HIRMG:2:2+0010::Nachricht entgegengenommen.'",
+					"HIRMS:3:2:3+0020::Auftrag ausgeführt.'",
+					"HIIPZ:4:1:3+ORDER-REFERENCE-0001++9'",
+				),
+				endOk(),
+			);
+
+			expect(await client.transferWithTan(TAN_REFERENCE)).toMatchObject({
+				success: false,
+				outcomeUncertain: true,
+				orderReference: 'ORDER-REFERENCE-0001',
+			});
+		});
+
+		it('leaves the outcome open when the bank only says that it is executing the order', async () => {
+			// Recorded live at an Atruvia bank on 2026-12-13, a close match without a TAN; the
+			// identifiers are replaced
+			bank.responses.push(
+				initOk(),
+				pollingNeeded(),
+				answer(
+					"HIRMG:3:2+3060::Bitte beachten Sie die enthaltenen Warnungen/Hinweise.'",
+					"HIRMS:4:2:3+3090::Ergebnis des Namensabgleichs prüfen.'",
+					hivppReport(pain002('RVMC'), VOP_ID),
+				),
+			);
+			const first = await client.transfer(ACCOUNT, INSTANT);
+			expect(first).toMatchObject({ requiresVopConfirmation: true, vop: { result: 'closeMatch' } });
+
+			bank.responses.push(
+				answer(
+					"HIRMG:3:2+3060::Bitte beachten Sie die enthaltenen Warnungen/Hinweise.'",
+					"HIRMS:4:2:3+0020::Ausführungsbestätigung nach Namensabgleich erhalten.'",
+					"HIRMS:5:2:4+0010::*Ihr SEPA-Auftrag befindet sich in Ausführung - Bitte Umsätze prüfen.'",
+					"HIRMS:6:2:5+3076::Starke Kundenauthentifizierung nicht notwendig.'",
+					"HITAN:7:7:5+4++noref+nochallenge'",
+					"HIIPZ:8:1:4+ORDER-REFERENCE-0001'",
+				),
+				endOk(),
+			);
+
+			// The 0020 is to HKVPA, not to the order
+			expect(await client.confirmTransfer(first.transferId)).toMatchObject({
+				success: false,
+				outcomeUncertain: true,
+				retrySafe: false,
+				orderReference: 'ORDER-REFERENCE-0001',
+			});
+		});
+
+		it('leaves the outcome open when the answer to the order gets lost', async () => {
+			bank.responses.push(initOk(), new Error('connection reset'));
+
+			expect(await client.transfer(ACCOUNT, INSTANT)).toMatchObject({
+				success: false,
+				outcomeUncertain: true,
+				retrySafe: false,
+			});
+			expect(sentOrders()[1]).toEqual(['HKVPP', 'HKIPZ', 'HKTAN']);
 		});
 	});
 });

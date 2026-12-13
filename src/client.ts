@@ -37,6 +37,10 @@ import {
 } from './interactions/electronicStatementInteraction.js';
 import type { InitResponse } from './interactions/initDialogInteraction.js';
 import {
+	InstantTransferStatusInteraction,
+	type InstantTransferStatusResponse,
+} from './interactions/instantTransferStatusInteraction.js';
+import {
 	PortfolioInteraction,
 	type PortfolioResponse,
 } from './interactions/portfolioInteraction.js';
@@ -46,6 +50,7 @@ import { TanMediaInteraction, type TanMediaResponse } from './interactions/tanMe
 import { buildPain001, type CreditTransfer, selectPain001Format } from './pain001Builder.js';
 import { errorMessage, type ResponseError, toResponseError } from './responseError.js';
 import { DKKKU } from './segments/DKKKU.js';
+import type { HIIPZSParameter } from './segments/HIIPZS.js';
 import type { HISPASParameter } from './segments/HISPAS.js';
 import type { HIVPPSParameter } from './segments/HIVPPS.js';
 import { HKCAZ } from './segments/HKCAZ.js';
@@ -53,6 +58,8 @@ import { HKCCS } from './segments/HKCCS.js';
 import { HKEKA } from './segments/HKEKA.js';
 import { HKEND } from './segments/HKEND.js';
 import { HKIDN } from './segments/HKIDN.js';
+import { HKIPS } from './segments/HKIPS.js';
+import { HKIPZ } from './segments/HKIPZ.js';
 import { HKKAZ } from './segments/HKKAZ.js';
 import { HKKKU } from './segments/HKKKU.js';
 import { HKSAL } from './segments/HKSAL.js';
@@ -457,21 +464,22 @@ export class FinTSClient {
 
 	/**
 	 * Checks if the bank supports SEPA credit transfers in general or from the given account when provided:
-	 * HKCCS in a version this library speaks, a pain.001 format it builds, where the bank requires
+	 * HKCCS (HKIPZ for an instant one) in a version this library speaks, a pain.001 format it builds, where the bank requires
 	 * Verification of Payee for transfers, readable VoP parameters (HIVPPS), and, where the bank requires
 	 * a TAN or VoP for them, a selected TAN method of version 6 or later
 	 * @param account when the account number is provided, checks if the account allows transfers and has an IBAN;
-	 * an account whose UPD entry does not list HKCCS counts only with UPD usage 1, which leaves it to the bank
+	 * an account whose UPD entry does not list the order counts only with UPD usage 1, which leaves it to the bank
+	 * @param instant whether to check for SEPA instant credit transfers (HKIPZ) instead
 	 * @returns true if the bank (and account) supports SEPA credit transfers
 	 */
-	canTransfer(account?: AccountRef): boolean {
+	canTransfer(account?: AccountRef, instant = false): boolean {
 		if (account) {
 			// An unknown account is a mistake of the caller, as for the other can... methods
 			this.config.getBankAccount(account);
 		}
 
 		try {
-			this.checkTransferSupport(account);
+			this.checkTransferSupport(account, instant);
 			return true;
 		} catch {
 			return false;
@@ -479,7 +487,9 @@ export class FinTSClient {
 	}
 
 	/**
-	 * Starts a SEPA credit transfer (HKCCS), executed as soon as possible.
+	 * Starts a SEPA credit transfer (HKCCS), executed as soon as possible, or, with
+	 * `transfer.instant`, a SEPA instant credit transfer (HKIPZ). Everything below is the same
+	 * for both.
 	 *
 	 * It starts a payment, and its first call can already be final: a bank may execute the
 	 * transfer without asking for a confirmation or a TAN. `confirmTransfer()` and
@@ -540,9 +550,12 @@ export class FinTSClient {
 						purpose: transfer.purpose,
 						endToEndId: withEndToEndId(transfer.endToEndId),
 						debtorName: transfer.debtorName,
+						instant: transfer.instant,
 					}
 				: transfer;
-		const order = new CreditTransferOrder(() => this.prepareTransfer(accountRef, payment));
+		const order = new CreditTransferOrder(payment?.instant ? HKIPZ.Id : HKCCS.Id, () =>
+			this.prepareTransfer(accountRef, payment),
+		);
 		const dialog = new Dialog(this.config, false);
 		dialog.addCustomerInteraction(new CreditTransferInteraction(order, 'submit'));
 		const pending: PendingTransfer = { order, dialog, inFlight: false };
@@ -717,6 +730,47 @@ export class FinTSClient {
 	}
 
 	/**
+	 * Checks if the bank supports asking for the status of an instant transfer (HKIPS)
+	 * @param account when the account number is provided, checks if the account supports it
+	 */
+	canGetInstantTransferStatus(account?: AccountRef): boolean {
+		return account
+			? this.config.isAccountTransactionSupported(account, HKIPS.Id)
+			: this.config.isTransactionSupported(HKIPS.Id);
+	}
+
+	/**
+	 * Asks the bank what became of an instant transfer, for example after `outcomeUncertain`.
+	 * It only reads. Banks want some time between the order and the question: see
+	 * `minWaitSeconds` in the parameters of HKIPS (HIIPSS).
+	 * @param account - the account the transfer was sent from
+	 * @param orderReference - the `orderReference` of the transfer response
+	 * @returns the status response; only the status `rejected` means that the transfer may be
+	 * sent again
+	 */
+	async getInstantTransferStatus(
+		account: AccountRef,
+		orderReference: string,
+	): Promise<InstantTransferStatusResponse> {
+		return this.startCustomerOrderInteraction(
+			new InstantTransferStatusInteraction(account, orderReference),
+		);
+	}
+
+	/**
+	 * Continues the status request when a TAN is required
+	 * @param tanReference The TAN reference provided in the first call's response
+	 * @param tan The TAN entered by the user, can be omitted if a decoupled TAN method is used
+	 * @returns the status response
+	 */
+	async getInstantTransferStatusWithTan(
+		tanReference: string,
+		tan?: string,
+	): Promise<InstantTransferStatusResponse> {
+		return this.continueCustomerInteractionWithTan([HKIPS.Id], tanReference, tan);
+	}
+
+	/**
 	 * @param initTanReference the order a PIN/TAN management dialog's initialisation refers
 	 * to in its HKTAN (see Dialog.initTanReference)
 	 */
@@ -776,23 +830,23 @@ export class FinTSClient {
 	 * What canTransfer() checks, from the banking information as it is now
 	 * @throws Error naming what does not allow the transfer
 	 */
-	private checkTransferSupport(account?: AccountRef) {
-		const hkccsVersion = this.config.getMaxSupportedTransactionVersion(HKCCS.Id);
+	private checkTransferSupport(account?: AccountRef, instant = false) {
+		const segId = instant ? HKIPZ.Id : HKCCS.Id;
+		const kind = `SEPA ${instant ? 'instant ' : ''}credit transfers (${segId})`;
+		const orderVersion = this.config.getMaxSupportedTransactionVersion(segId);
 
-		if (!hkccsVersion) {
-			throw new Error(
-				'the bank does not support SEPA credit transfers (HKCCS) in a version this library supports',
-			);
+		if (!orderVersion) {
+			throw new Error(`the bank does not support ${kind} in a version this library supports`);
 		}
 
 		// With UPD usage 1 the bank decides on a transaction the account does not list
 		if (
 			account &&
 			this.config.bankingInformation.upd?.usage !== UpdUsage.MissingUnknown &&
-			!this.config.isAccountTransactionSupported(account, HKCCS.Id)
+			!this.config.isAccountTransactionSupported(account, segId)
 		) {
 			throw new Error(
-				`account ${describeAccount(account)} does not allow SEPA credit transfers (HKCCS) according to the bank's account information (UPD)`,
+				`account ${describeAccount(account)} does not allow ${kind} according to the bank's account information (UPD)`,
 			);
 		}
 
@@ -800,7 +854,7 @@ export class FinTSClient {
 			throw new Error(`account ${describeAccount(account)} has no IBAN to transfer from`);
 		}
 
-		const descriptor = this.selectTransferFormat();
+		const descriptor = this.selectTransferFormat(instant);
 
 		if (!descriptor) {
 			throw new Error(
@@ -808,9 +862,9 @@ export class FinTSClient {
 			);
 		}
 
-		const vopParameters = this.getVopParameters();
+		const vopParameters = this.getVopParameters(segId);
 		const tanRequired = this.config.bankingInformation.bpd?.allowedTransactions.find(
-			(t) => t.transId === HKCCS.Id,
+			(t) => t.transId === segId,
 		)?.tanRequired;
 
 		// The check and the order go only together with HKTAN (DK VoP specification E.8.1)
@@ -820,7 +874,7 @@ export class FinTSClient {
 			);
 		}
 
-		return { hkccsVersion, descriptor, vopParameters };
+		return { orderVersion, descriptor, vopParameters };
 	}
 
 	/**
@@ -829,7 +883,10 @@ export class FinTSClient {
 	 * initialisation may have brought new parameters
 	 */
 	private prepareTransfer(account: AccountRef, transfer: CreditTransfer): PreparedTransfer {
-		const { hkccsVersion, descriptor, vopParameters } = this.checkTransferSupport(account);
+		const { orderVersion, descriptor, vopParameters } = this.checkTransferSupport(
+			account,
+			transfer?.instant,
+		);
 		const bankAccount = this.config.getBankAccount(account);
 		const pain = buildPain001(
 			{
@@ -844,23 +901,30 @@ export class FinTSClient {
 		return {
 			account: internationalAccount(this.config, bankAccount),
 			pain,
-			hkccsVersion,
+			orderVersion,
 			vopParameters,
 		};
 	}
 
-	private selectTransferFormat(): string | undefined {
+	private selectTransferFormat(instant: boolean): string | undefined {
+		// HIIPZS may list formats of its own, otherwise those of HISPAS apply (C.10.2.9.1)
+		const instantFormats = instant
+			? this.config.getTransactionParameters<HIIPZSParameter>(HKIPZ.Id)?.supportedSepaFormats
+			: undefined;
 		return selectPain001Format(
-			this.config.getTransactionParameters<HISPASParameter>(HKSPA.Id)?.supportedSepaFormats,
+			instantFormats?.some((format) => !!format)
+				? instantFormats
+				: this.config.getTransactionParameters<HISPASParameter>(HKSPA.Id)?.supportedSepaFormats,
 		);
 	}
 
 	/**
 	 * What the bank's parameters say about Verification of Payee for transfers
-	 * @returns undefined when the bank does not require it for HKCCS
+	 * @param segId the order's segment, HKCCS or HKIPZ
+	 * @returns undefined when the bank does not require it for that order
 	 * @throws Error when the bank announces it but its parameters cannot be used
 	 */
-	private getVopParameters(): VopParameters | undefined {
+	private getVopParameters(segId: string): VopParameters | undefined {
 		if (!this.config.isTransactionSupported(HKVPP.Id)) {
 			return undefined;
 		}
@@ -874,7 +938,7 @@ export class FinTSClient {
 			);
 		}
 
-		if (!params.vopRequiredTransactions.includes(HKCCS.Id)) {
+		if (!params.vopRequiredTransactions.includes(segId)) {
 			return undefined;
 		}
 
@@ -1082,6 +1146,7 @@ export class FinTSClient {
 			vop: structuredClone(order.vopResult),
 			transferId: order.transferId,
 			endToEndId: order.pain.endToEndId,
+			orderReference: order.orderReference,
 		};
 	}
 

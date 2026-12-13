@@ -148,7 +148,7 @@ For chipTAN methods the bank sends the challenge data for the TAN generator in t
 
 Until transfers were added, this library only read data from the bank. Three methods change that: `transfer()` starts a payment, and its first call can already be final, because a bank may execute the transfer without asking for a confirmation or a TAN; `confirmTransfer()` and `transferWithTan()` can authorise a payment that is pending. All other methods only read, so an application that never calls these three never sends an order that moves money.
 
-A transfer is a single SEPA credit transfer (HKCCS), executed as soon as possible. Where the bank requires Verification of Payee (VoP) for transfers, as all banks in the euro area must since October 2025, the bank first checks the payee's name against the IBAN, and the application gets the result before the transfer can be executed. The bank may ask for a decision or a TAN in any order, and more than once (a TAN for the login first, a decision after a TAN), so the application asks again after every call for as long as either flag is set:
+A transfer is a single SEPA credit transfer (HKCCS), executed as soon as possible, or, with `instant: true`, a SEPA instant credit transfer (HKIPZ, see [below](#instant-transfers)). Where the bank requires Verification of Payee (VoP) for transfers, as all banks in the euro area must since October 2025, the bank first checks the payee's name against the IBAN, and the application gets the result before the transfer can be executed. The bank may ask for a decision or a TAN in any order, and more than once (a TAN for the login first, a decision after a TAN), so the application asks again after every call for as long as either flag is set:
 
 ```typescript
 if (!client.canTransfer(account)) {
@@ -251,6 +251,37 @@ Things to know before using it:
 - **Synchronize once after upgrading.** A `bankingInformation` saved by an earlier release of this library lacks the bank's Verification of Payee parameters (HIVPPS), and `canTransfer()` stays false without them. `synchronize()` then asks the bank for its whole BPD again, keeping the system ID; persist the updated `bankingInformation` afterwards.
 - **Asynchronous checks are polled for up to 60 seconds.** Some banks deliver the VoP result only after a while; `transfer()` waits as long as the bank says before asking again, and stops the transfer with `outcomeUncertain` when it would have to wait more than 60 seconds in total, since the bank has the order and may still execute it.
 
+#### Instant transfers
+
+With `instant: true` the transfer goes out as a SEPA instant credit transfer (HKIPZ). Everything else is the same: the payee check, the confirmation, the TAN and the responses. Check the account for it first, because not every bank offers it through FinTS:
+
+```typescript
+const instant = client.canTransfer(account, true);
+let response = await client.transfer(account, { name, iban, amount, instant });
+```
+
+- **It is never turned into a regular transfer.** When the payee's bank can't be reached instantly, the order fails. Letting the bank fall back to a regular transfer (HKIPZ version 2) is not supported.
+- **An unclear end is `outcomeUncertain`.** When the bank reports the order as failed (3001), or asks to query its status (3045) or to check the account (3046), next to an execution, the transfer does not count as executed.
+
+A bank may answer only that it is executing the transfer, as an Atruvia bank did in all three live runs, although the money arrived: the response has `outcomeUncertain` then, and `orderReference` holds the bank's reference of the order. Ask for its status with that:
+
+```typescript
+if (!response.success && response.orderReference && client.canGetInstantTransferStatus(account)) {
+  const { minWaitSeconds = 0 } =
+    client.config.getTransactionParameters<HIIPSSParameter>('HKIPS') ?? {};
+  await new Promise((resolve) => setTimeout(resolve, minWaitSeconds * 1000));
+  // like every other call it may ask for a TAN: getInstantTransferStatusWithTan()
+  const { status } = await client.getInstantTransferStatus(account, response.orderReference);
+}
+```
+
+| `status`    | Meaning                                                                                   |
+| ----------- | ----------------------------------------------------------------------------------------- |
+| `executed`  | The money is available to the payee                                                       |
+| `rejected`  | One of the banks rejected the transfer, or it failed: it may be sent again                |
+| `pending`   | The bank is still processing it: ask again later                                          |
+| `unknown`   | The bank gave no status, or one that says neither: check the account before sending again |
+
 #### Finding a transfer whose outcome is uncertain
 
 After `outcomeUncertain`, look for the transfer's `endToEndId` in the account's statements before deciding to send it again:
@@ -279,8 +310,9 @@ The transfer flow has run live against two banks, with small amounts:
 
 - **A Sparkasse:** a transfer between two accounts of the same holder at the same Sparkasse. The bank accepted the check in front of the order (HKVPP, HKCCS, HKTAN) and executed the transfer right away, without a TAN and without a payee check result (`vop.result` is `notApplicable`).
 - **A Volksbank (Atruvia), with a decoupled TAN method:** a transfer to the payer's own account and one to another payee, both with a matching name. In both, the bank delivered the match on the first poll and waited for a decision on it (`requiresVopConfirmation`), and `confirmTransfer()` (HKVPA, HKCCS, HKTAN) executed the transfer: without a TAN for the own account, after the approval in the app for the other payee.
+- **The same Volksbank, instant (HKIPZ):** within the bank, a transfer with a close match, confirmed and sent without a TAN, and one with a match, approved in the app; to another bank (N26), one with a match, sent without a TAN. It answered each only as being in execution (0010) with a reference in HIIPZ, so the response had `outcomeUncertain`; the status request (HKIPS) then returned `executed`. A transfer to N26 with a wrong name came back as `noMatch`, and `cancelTransfer()` ended it with `retrySafe`.
 
-No live run has seen a close match, a mismatch, a TAN entered by hand or a bank that is still waiting for the approval in the app. The rest of the behaviour of individual banks comes from the DK specification and from what other FinTS libraries report, and it is tested against mocked bank answers. Reports from other banks are welcome.
+No live run has seen a rejected transfer, a TAN entered by hand or a bank that is still waiting for the approval in the app. The rest of the behaviour of individual banks comes from the DK specification and from what other FinTS libraries report, and it is tested against mocked bank answers. Reports from other banks are welcome.
 
 The pain.001 builder (`buildPain001()`) and the pain.002 parser (`parsePain002()`) are exported for applications that need them on their own.
 
@@ -404,7 +436,8 @@ The following table shows all transactions supported by the FinTSClient interfac
 | **Portfolio**              | `getPortfolio(account: AccountRef, currency?, priceQuality?, maxEntries?)` | Fetches securities portfolio information for depot accounts                  | HKWPD                      | ✓           | ✓                |
 | **Credit Card Statements** | `getCreditCardStatements(account: AccountRef, from?, to?)`            | Fetches credit card statements for credit card accounts                         | HKKKU, DKKKU               | ✓           | ✓                |
 | **Electronic Statements**  | `getElectronicStatements(account: AccountRef, options?)`              | Fetches the statement document from the electronic mailbox, usually a PDF       | HKEKA                      | ✓           | ✓                |
-| **SEPA Credit Transfer**   | `transfer(account: AccountRef, transfer: CreditTransfer)`             | Pre-release (`lib-fints@beta`): sends a SEPA credit transfer, executed as soon as possible, with Verification of Payee where the bank requires it (see [SEPA credit transfers](#sepa-credit-transfers)) | HKCCS, HKVPP, HKVPA        | ✓           | ✓                |
+| **SEPA Credit Transfer**   | `transfer(account: AccountRef, transfer: CreditTransfer)`             | Pre-release (`lib-fints@beta`): sends a SEPA credit transfer, executed as soon as possible or, with `instant`, as an instant one, with Verification of Payee where the bank requires it (see [SEPA credit transfers](#sepa-credit-transfers)) | HKCCS, HKIPZ, HKVPP, HKVPA | ✓           | ✓                |
+| **Instant Transfer Status** | `getInstantTransferStatus(account: AccountRef, orderReference)`      | Asks what became of an instant transfer (see [Instant transfers](#instant-transfers)) | HKIPS                      | ✓           | ✓                |
 | **TAN Method Selection**   | `selectTanMethod(tanMethodId)`                                       | Selects a TAN method by ID from available methods                               | -                          | ❌          | ❌               |
 | **TAN Media Selection**    | `selectTanMedia(tanMediaName)`                                       | Selects a specific TAN media device by name                                     | -                          | ❌          | ❌               |
 
@@ -419,7 +452,8 @@ For each account-specific transaction, the client provides corresponding `can*` 
 | `canGetPortfolio(account?: AccountRef)`            | Checks if portfolio information fetching is supported           |
 | `canGetCreditCardStatements(account?: AccountRef)` | Checks if credit card statements fetching is supported          |
 | `canGetElectronicStatements(account?: AccountRef)` | Checks if electronic account statements fetching is supported   |
-| `canTransfer(account?: AccountRef)`                | Checks if SEPA credit transfers are supported                   |
+| `canTransfer(account?: AccountRef, instant?)`      | Checks if (instant) SEPA credit transfers are supported         |
+| `canGetInstantTransferStatus(account?: AccountRef)` | Checks if asking for the status of an instant transfer is supported |
 
 ### Transaction Parameters
 
@@ -472,6 +506,7 @@ Every transaction that supports TAN authentication has a corresponding `*WithTan
 - `getPortfolioWithTan(tanReference, tan?)`
 - `getCreditCardStatementsWithTan(tanReference, tan?)`
 - `transferWithTan(tanReference, tan?)`
+- `getInstantTransferStatusWithTan(tanReference, tan?)`
 
 The `tan` parameter can be omitted when using decoupled TAN methods.
 
@@ -481,7 +516,7 @@ A transfer can also stop for the user's decision on the Verification of Payee re
 
 - Only FinTS 3.0 is supported (older versions may not work)
 - Only PIN/TAN security is supported (including decoupled TAN methods)
-- The only payment (in the beta `1.8.0-beta.1` and later, see [SEPA credit transfers](#sepa-credit-transfers)) is a single SEPA credit transfer executed as soon as possible; instant payments (HKIPZ), batch transfers (HKCCM), scheduled transfers (HKCSE), standing orders and direct debits are not supported yet
+- The only payment (in the beta `1.8.0-beta.1` and later, see [SEPA credit transfers](#sepa-credit-transfers)) is a single SEPA credit transfer executed as soon as possible, regular (HKCCS) or instant (HKIPZ); batch transfers (HKCCM), scheduled transfers (HKCSE), standing orders and direct debits are not supported yet
 
 Implementing further transactions should be straight forward and contributions are highly appreciated
 
