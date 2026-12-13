@@ -88,6 +88,8 @@ const APPROVAL_VOIDED = 3945;
 const APPROVAL_UNSUPPORTED = 3958;
 /** A decoupled approval is under way (3955) or still outstanding (3956) */
 const APPROVAL_PENDING = [3955, 3956];
+/** The approval was given in the app (seen at an Atruvia bank) */
+const APPROVAL_GIVEN = 900;
 /** The bank is not done with the order: 3040 more to come, 3093 the check is still running */
 const PENDING = [3040, 3093];
 /** 9000: the status of the order is indifferent */
@@ -328,6 +330,12 @@ export class TransferEvidence {
 			(externalApproval || APPROVAL_PENDING.some((code) => codes.includes(code)))
 		) {
 			this.approvalOpen = true;
+		}
+
+		// Given, the approval is no longer open, but the bank has it and may execute the order
+		if (codes.includes(APPROVAL_GIVEN)) {
+			this.approvalOpen = false;
+			this.authorized = true;
 		}
 
 		// A failed status query says nothing about the approval; a refused TAN closes it

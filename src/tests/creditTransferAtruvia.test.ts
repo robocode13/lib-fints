@@ -301,6 +301,46 @@ describe('FinTSClient SEPA credit transfer against recorded Atruvia answers', ()
 			});
 		});
 
+		it('leaves the outcome open when the bank is executing the order after the approval in the app', async () => {
+			// Recorded live at an Atruvia bank on 2026-12-13; the identifiers are replaced
+			const inExecution = (...codes: string[]) =>
+				answer(
+					"HIRMG:3:2+0010::Nachricht entgegengenommen.'",
+					`HIRMS:4:2:3+${codes.join('+')}'`,
+					`HITAN:5:7:3+S++${TAN_REFERENCE}'`,
+					"HIIPZ:6:1:3+ORDER-REFERENCE-0001'",
+				);
+			const APPROVED = '0900::Freigabe erfolgreich';
+
+			await untilApproval();
+			bank.responses.push(
+				inExecution(
+					'0010::*Ihr SEPA-Auftrag befindet sich in Ausführung - Bitte Umsätze prüfen.',
+					APPROVED,
+				),
+				endOk(),
+			);
+			const response = await client.transferWithTan(TAN_REFERENCE);
+
+			expect(response).toMatchObject({
+				success: false,
+				outcomeUncertain: true,
+				orderReference: 'ORDER-REFERENCE-0001',
+			});
+			// The approval has been given, so the reason must not ask for it
+			expect(response.failureReason).toContain('was sent the authorisation');
+
+			// Constructed: an error next to the approval does not make it safe to send again
+			bank.sent = [];
+			await untilApproval();
+			bank.responses.push(inExecution('9010::Fehler', APPROVED), endOk());
+			expect(await client.transferWithTan(TAN_REFERENCE)).toMatchObject({
+				success: false,
+				outcomeUncertain: true,
+				retrySafe: false,
+			});
+		});
+
 		it('does not take 0020 next to the status of a rejected order (HIIPZ) for an execution', async () => {
 			await untilApproval();
 			bank.responses.push(
