@@ -263,7 +263,7 @@ let response = await client.transfer(account, { name, iban, amount, instant });
 - **It is never turned into a regular transfer.** When the payee's bank can't be reached instantly, the order fails. Letting the bank fall back to a regular transfer (HKIPZ version 2) is not supported.
 - **An unclear end is `outcomeUncertain`.** When the bank reports the order as failed (3001), or asks to query its status (3045) or to check the account (3046), next to an execution, the transfer does not count as executed.
 
-A bank may answer only that it is executing the transfer, as an Atruvia bank did in both live runs, although the money arrived: the response has `outcomeUncertain` then, and `orderReference` holds the bank's reference of the order. Ask for its status with that:
+A bank may answer only that it is executing the transfer, as an Atruvia bank did in all three live runs, although the money arrived: the response has `outcomeUncertain` then, and `orderReference` holds the bank's reference of the order. Ask for its status with that:
 
 ```typescript
 if (!response.success && response.orderReference && client.canGetInstantTransferStatus(account)) {
@@ -310,9 +310,9 @@ The transfer flow has run live against two banks, with small amounts:
 
 - **A Sparkasse:** a transfer between two accounts of the same holder at the same Sparkasse. The bank accepted the check in front of the order (HKVPP, HKCCS, HKTAN) and executed the transfer right away, without a TAN and without a payee check result (`vop.result` is `notApplicable`).
 - **A Volksbank (Atruvia), with a decoupled TAN method:** a transfer to the payer's own account and one to another payee, both with a matching name. In both, the bank delivered the match on the first poll and waited for a decision on it (`requiresVopConfirmation`), and `confirmTransfer()` (HKVPA, HKCCS, HKTAN) executed the transfer: without a TAN for the own account, after the approval in the app for the other payee.
-- **The same Volksbank, instant (HKIPZ):** a transfer with a close match, confirmed and sent without a TAN, and one with a match, approved in the app. Both stayed within the bank. It answered each only as being in execution (0010) with a reference in HIIPZ, so the response had `outcomeUncertain`; the status request (HKIPS) then returned `executed`.
+- **The same Volksbank, instant (HKIPZ):** within the bank, a transfer with a close match, confirmed and sent without a TAN, and one with a match, approved in the app; to another bank (N26), one with a match, sent without a TAN. It answered each only as being in execution (0010) with a reference in HIIPZ, so the response had `outcomeUncertain`; the status request (HKIPS) then returned `executed`. A transfer to N26 with a wrong name came back as `noMatch`, and `cancelTransfer()` ended it with `retrySafe`.
 
-No live run has seen a mismatch, an instant transfer to another bank, a TAN entered by hand or a bank that is still waiting for the approval in the app. The rest of the behaviour of individual banks comes from the DK specification and from what other FinTS libraries report, and it is tested against mocked bank answers. Reports from other banks are welcome.
+No live run has seen a rejected transfer, a TAN entered by hand or a bank that is still waiting for the approval in the app. The rest of the behaviour of individual banks comes from the DK specification and from what other FinTS libraries report, and it is tested against mocked bank answers. Reports from other banks are welcome.
 
 The pain.001 builder (`buildPain001()`) and the pain.002 parser (`parsePain002()`) are exported for applications that need them on their own.
 
