@@ -301,6 +301,41 @@ describe('FinTSClient SEPA credit transfer against recorded Atruvia answers', ()
 			});
 		});
 
+		it('leaves the outcome open when the bank only says that it is executing the order', async () => {
+			// Recorded live at an Atruvia bank on 2026-12-13, a close match without a TAN; the
+			// identifiers are replaced
+			bank.responses.push(
+				initOk(),
+				pollingNeeded(),
+				answer(
+					"HIRMG:3:2+3060::Bitte beachten Sie die enthaltenen Warnungen/Hinweise.'",
+					"HIRMS:4:2:3+3090::Ergebnis des Namensabgleichs prüfen.'",
+					hivppReport(pain002('RVMC'), VOP_ID),
+				),
+			);
+			const first = await client.transfer(ACCOUNT, INSTANT);
+			expect(first).toMatchObject({ requiresVopConfirmation: true, vop: { result: 'closeMatch' } });
+
+			bank.responses.push(
+				answer(
+					"HIRMG:3:2+3060::Bitte beachten Sie die enthaltenen Warnungen/Hinweise.'",
+					"HIRMS:4:2:3+0020::Ausführungsbestätigung nach Namensabgleich erhalten.'",
+					"HIRMS:5:2:4+0010::*Ihr SEPA-Auftrag befindet sich in Ausführung - Bitte Umsätze prüfen.'",
+					"HIRMS:6:2:5+3076::Starke Kundenauthentifizierung nicht notwendig.'",
+					"HITAN:7:7:5+4++noref+nochallenge'",
+					"HIIPZ:8:1:4+ORDER-REFERENCE-0001'",
+				),
+				endOk(),
+			);
+
+			// The 0020 is to HKVPA, not to the order
+			expect(await client.confirmTransfer(first.transferId)).toMatchObject({
+				success: false,
+				outcomeUncertain: true,
+				retrySafe: false,
+			});
+		});
+
 		it('leaves the outcome open when the answer to the order gets lost', async () => {
 			bank.responses.push(initOk(), new Error('connection reset'));
 
