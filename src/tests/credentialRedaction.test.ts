@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HttpClient, redactSignature } from '../httpClient.js';
-import { CustomerMessage } from '../message.js';
+import { CustomerMessage, Message } from '../message.js';
+import { HKCCS, type HKCCSSegment } from '../segments/HKCCS.js';
 import { HKIDN, type HKIDNSegment } from '../segments/HKIDN.js';
 import { registerSegments } from '../segments/registry.js';
 
@@ -71,5 +72,61 @@ describe('credentials in debug output', () => {
 			.sendMessage(signedMessage())
 			.catch((e) => e);
 		expect(error.message).toBe('Request failed with status code 500');
+	});
+});
+
+const PAIN_001 =
+	'<Document><Cdtr><Nm>Erika Mustermann</Nm></Cdtr><CdtrAcct><IBAN>DE02100100100006820101</IBAN></CdtrAcct><InstdAmt Ccy="EUR">123.45</InstdAmt></Document>';
+const PAIN_002 =
+	'<Document><OrgnlPmtInfAndSts><Nm>Erika Musterfrau</Nm></OrgnlPmtInfAndSts></Document>';
+
+function transferMessage(): CustomerMessage {
+	const message = new CustomerMessage('0', 1);
+	const hkccs: HKCCSSegment = {
+		header: { segId: HKCCS.Id, segNr: 0, version: HKCCS.Version },
+		account: { iban: 'DE02120300000000202051', bic: 'BYLADEM1001' },
+		sepaDescriptor: 'urn:iso:std:iso:20022:tech:xsd:pain.001.001.09',
+		sepaPainMessage: PAIN_001,
+	};
+	message.addSegment(hkccs);
+	return message;
+}
+
+const checkResult = `HIVPP:3:1:3+@4@VOP1+++urn?:iso?:std?:iso?:20022?:tech?:xsd?:pain.002.001.10+@${PAIN_002.length}@${PAIN_002}'`;
+
+describe('payment documents in debug output', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
+	});
+
+	it('the readable request text does not show the pain.001 document', () => {
+		const text = transferMessage().toString();
+		expect(text).toContain('HKCCS');
+		expect(text).toContain('sepaPainMessage: ***');
+		expect(text).not.toContain('Erika Mustermann');
+	});
+
+	it('the readable response text does not show the pain.002 report', () => {
+		const text = Message.decode(
+			`HNHBK:1:3+000000000000+300+0+1'${checkResult}HNHBS:4:1+1'`,
+		).toString(true);
+		expect(text).toContain('HIVPP');
+		expect(text).toContain('paymentStatusReport: ***');
+		expect(text).not.toContain('Erika Musterfrau');
+	});
+
+	it('debug output shows neither document', async () => {
+		const response = `HNHBK:1:3+000000000000+300+0+1'HIRMG:2:2+0010::Nachricht entgegengenommen.'${checkResult}HNHBS:4:1+1'`;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => new Response(Buffer.from(response, 'latin1').toString('base64'))),
+		);
+		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+		await new HttpClient('http://bank.example', true).sendMessage(transferMessage());
+		const logged = log.mock.calls.flat().join('\n');
+		expect(logged).toContain('HKCCS');
+		expect(logged).toContain('HIVPP');
+		expect(logged).not.toContain('Erika');
 	});
 });

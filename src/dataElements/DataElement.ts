@@ -1,4 +1,6 @@
 export abstract class DataElement {
+	isSensitive = false;
+
 	constructor(
 		public name: string,
 		public minCount = 0,
@@ -13,6 +15,16 @@ export abstract class DataElement {
 		if (minVersion && maxVersion && minVersion > maxVersion) {
 			throw new Error('invalid version range');
 		}
+	}
+
+	/**
+	 * Marks the element as one whose value debug output must not show, such as the PIN or a
+	 * payment document: `toString()`, and with it `Message.toString()`, shows `***` instead. The
+	 * encoded message is unchanged. Mark the elements of a data group, not the group.
+	 */
+	sensitive(): this {
+		this.isSensitive = true;
+		return this;
 	}
 
 	abstract encode(value: unknown, context: string[], version: number): string;
@@ -31,7 +43,7 @@ export abstract class DataElement {
 
 	toString(value: unknown): string {
 		if (value !== undefined && value !== null && value !== '') {
-			return `${this.name}: ${value}`;
+			return `${this.name}: ${this.isSensitive ? '***' : value}`;
 		} else if (this.minCount > 0) {
 			return `${this.name}: <MISSING>`;
 		} else {
