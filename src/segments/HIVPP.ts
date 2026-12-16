@@ -54,7 +54,7 @@ export class HIVPP extends SegmentDefinition {
 		new TimeStampGroup('vopIdValidUntil', 0, 1),
 		new Binary('pollingId', 0, 1),
 		new AlphaNumeric('paymentStatusReportDescriptor', 0, 1, 256),
-		new Binary('paymentStatusReport', 0, 1),
+		new Binary('paymentStatusReport', 0, 1).sensitive(),
 		new DataGroup(
 			'singleResult',
 			[

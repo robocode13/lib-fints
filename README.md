@@ -366,7 +366,7 @@ If you need to debug issues and the `response.bankAnswers` don't provide enough 
 config.debugEnabled = true;
 ```
 
-This will print out all sent messages and received responses to the console in a structured format.
+This will print out all sent messages and received responses to the console in a structured format. The PIN, the TAN and the documents of a transfer (the pain.001 order and the bank's pain.002 report) are shown as `***`. Everything else, such as IBANs, balances and bookings, is shown, and so is the whole text of a response the library can't decode, so don't enable debugging where logs are kept or shared.
 
 ### The banking URL
 
