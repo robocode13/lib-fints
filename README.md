@@ -144,7 +144,7 @@ For chipTAN methods the bank sends the challenge data for the TAN generator in t
 
 ### SEPA credit transfers
 
-> **Pre-release.** Transfers are in the beta `1.8.0-beta.1` and not in the stable release yet. Install them with `npm i lib-fints@beta`. They have run live against two banks only (see the end of this section), so test with a small amount first.
+> **Pre-release.** Transfers are in the beta `1.8.0-beta.1` and not in the stable release yet. Install them with `npm i lib-fints@beta`. They have run live against four banks only (see the end of this section), so test with a small amount first.
 
 Until transfers were added, this library only read data from the bank. Three methods change that: `transfer()` starts a payment, and its first call can already be final, because a bank may execute the transfer without asking for a confirmation or a TAN; `confirmTransfer()` and `transferWithTan()` can authorise a payment that is pending. All other methods only read, so an application that never calls these three never sends an order that moves money.
 
@@ -280,10 +280,12 @@ What to keep in mind:
 - **Not finding it proves nothing.** Some banks don't show the end-to-end reference on the payer's side, and a transfer may show only once the bank has booked it, which can take until the next business day. Look for the amount, the payee's IBAN and the date as well, and ask the user to check the account in the bank's app when in doubt.
 - **Finding it settles it.** A booking with the transfer's `endToEndId` is the transfer; don't send it again.
 
-The transfer flow has run live against two banks, with small amounts:
+The transfer flow has run live against four banks, with small amounts:
 
 - **A Sparkasse:** a transfer between two accounts of the same holder at the same Sparkasse. The bank accepted the check in front of the order (HKVPP, HKCCS, HKTAN) and executed the transfer right away, without a TAN and without a payee check result (`vop.result` is `notApplicable`).
 - **A Volksbank (Atruvia), with a decoupled TAN method:** a transfer to the payer's own account and one to another payee, both with a matching name. In both, the bank delivered the match on the first poll and waited for a decision on it (`requiresVopConfirmation`), and `confirmTransfer()` (HKVPA, HKCCS, HKTAN) executed the transfer: without a TAN for the own account, after the approval in the app for the other payee.
+- **DKB, with a decoupled TAN method:** transfers between the payer's own checking and savings accounts, in both directions. After the approval in the app the bank only acknowledged the order (0010), so `executionConfirmed` is `false`; it executed the transfers.
+- **Renault Bank direkt, with a decoupled TAN method:** the bank waited for a decision on the payee check (`requiresVopConfirmation`), and after `confirmTransfer()` and the approval in the app it reported the transfer as executed (0020).
 
 No live run has seen a close match, a mismatch, a TAN entered by hand or a bank that is still waiting for the approval in the app. The rest of the behaviour of individual banks comes from the DK specification and from what other FinTS libraries report, and it is tested against mocked bank answers. Reports from other banks are welcome.
 
