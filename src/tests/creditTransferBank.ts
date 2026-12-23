@@ -205,8 +205,8 @@ export const NO_HKVPA_NEEDED =
 export const CHECK_RESULT = '3090::Bitte pruefen Sie das Ergebnis des Namensabgleichs.';
 export const APPROVAL_VOIDED = '3945::Freigabe kann nicht erteilt werden.';
 
-export const hitan = (reference = 'TAN-REF-1', process = '4') =>
-	`HITAN:6:7:5+${process}++${reference}+Bitte geben Sie die TAN ein.'`;
+export const hitan = (reference = 'TAN-REF-1', process = '4', refSegNr = 5) =>
+	`HITAN:6:7:${refSegNr}+${process}++${reference}+Bitte geben Sie die TAN ein.'`;
 
 export function hivppSingle(
 	result: string,

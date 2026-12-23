@@ -3,6 +3,7 @@ import type { CustomerMessage, Message } from '../message.js';
 import type { Segment } from '../segment.js';
 import { type Answer, HIRMG, type HIRMGSegment } from '../segments/HIRMG.js';
 import { HIRMS, type HIRMSSegment } from '../segments/HIRMS.js';
+import { HITAN, type HITANSegment } from '../segments/HITAN.js';
 import { HKCCS } from '../segments/HKCCS.js';
 import { HKTAN, type HKTANSegment } from '../segments/HKTAN.js';
 import { HKVPA } from '../segments/HKVPA.js';
@@ -37,6 +38,8 @@ type SentMessage = {
 	msgNr: number;
 	kind: MessageKind;
 	segments: Map<number, { segId: string; role: AnswerRole }>;
+	/** The order reference its HKTAN carries, if any */
+	orderRef?: string;
 };
 
 /** The latest answer, as read against the message it answers */
@@ -49,6 +52,11 @@ type CurrentAnswer = {
 	rejected: boolean;
 	/** Whether the answer contradicts an execution of the payment */
 	contradicts: boolean;
+	/**
+	 * Whether the bank acknowledged the order in answer to its TAN or the status query for
+	 * it (0010 to the HKTAN), with nothing in the answer against it
+	 */
+	acknowledged: boolean;
 };
 
 /** The next step an interaction offers, as far as the Verification of Payee is concerned */
@@ -62,6 +70,7 @@ export type Continuation = 'confirmation' | 'tan' | 'poll';
 export type Proposal = Continuation | 'none' | { stop: string; uncertain?: boolean };
 
 export type Outcome =
+	/** `confirmed` when the bank said it executed the payment, not only that it received it */
 	| { status: 'accepted'; confirmed: boolean }
 	| { status: Continuation }
 	| { status: 'failed'; reason: string; uncertain: boolean };
@@ -88,6 +97,8 @@ const APPROVAL_PENDING = [3955, 3956];
 const PENDING = [3040, 3093];
 /** 9000: the status of the order is indifferent */
 const STATUS_INDIFFERENT = 9000;
+/** The order needs another TAN (FinTS PIN/TAN B.6) */
+const ANOTHER_TAN_REQUIRED = 3918;
 /** The order was submitted twice (DK return codes B.4) */
 const DUPLICATE = 9390;
 /** "Auftrag existiert nicht bzw. wurde bereits ausgeführt" to HKVPA (DK VoP C.10.7.1.2) */
@@ -116,7 +127,10 @@ const ROLES: Record<string, AnswerRole> = {
  *    the payment (a receipt, 3070, a hold, an open approval, an authorisation sent, the
  *    waiver pair, a duplicate, an HKVPA rejection that admits execution) or with 9000,
  *    otherwise not executed. Only a rejection of the payment itself undoes a receipt.
- * 3. A receipt alone is not an execution: without a continuation, uncertain.
+ * 3. A receipt alone is not an execution: without a continuation, uncertain. The exception
+ *    is a receipt (0010) to the HKTAN of the TAN or the status query, when nothing in the
+ *    answer is against it and no step is left: accepted, the execution unconfirmed. Some
+ *    banks send no more than that for an order they execute (observed at DKB).
  * 4. A confirmation that would send the payment again while the bank may still execute
  *    the one it has means uncertain.
  *
@@ -134,8 +148,6 @@ export class TransferEvidence {
 	refused?: string;
 
 	private executed = false;
-	/** Whether the bank itself said it executed the payment (0020, or the waiver pair) */
-	private confirmed = false;
 	/** The receipt of the payment, 0010 or 0030 */
 	private received?: number;
 	/** The reference of 3070, possibly empty */
@@ -192,6 +204,7 @@ export class TransferEvidence {
 					{ segId: segment.header.segId, role: roleOf(segment) },
 				]),
 			),
+			orderRef: hktan?.orderRef,
 		});
 
 		if (kind === 'approval' || (kind !== 'continuation' && has(HKVPA.Id))) {
@@ -268,7 +281,6 @@ export class TransferEvidence {
 			(carriesPayment && codes.includes(VOP_WAIVED) && codes.includes(SCA_WAIVED))
 		) {
 			this.executed = true;
-			this.confirmed = true;
 		}
 
 		if (carriesPayment || kind === 'poll') {
@@ -331,6 +343,18 @@ export class TransferEvidence {
 			this.held = false;
 		}
 
+		const contradicts =
+			!!unreadable ||
+			tanRequested ||
+			codes.some(
+				(code) =>
+					code >= STATUS_INDIFFERENT ||
+					code === APPROVAL_VOIDED ||
+					code === APPROVAL_UNSUPPORTED ||
+					APPROVAL_PENDING.includes(code) ||
+					PENDING.includes(code),
+			);
+
 		this.current = {
 			codes,
 			touchdownPoint:
@@ -338,30 +362,13 @@ export class TransferEvidence {
 					?.params?.[0] || undefined,
 			unreadable,
 			rejected,
-			contradicts:
-				!!unreadable ||
-				tanRequested ||
-				codes.some(
-					(code) =>
-						code >= STATUS_INDIFFERENT ||
-						code === APPROVAL_VOIDED ||
-						code === APPROVAL_UNSUPPORTED ||
-						APPROVAL_PENDING.includes(code) ||
-						PENDING.includes(code),
-				),
+			contradicts,
+			acknowledged:
+				!contradicts &&
+				!codes.includes(ANOTHER_TAN_REQUIRED) &&
+				answers.some((answer) => answer.role === 'tan' && answer.code === RECEIVED) &&
+				answersTanOf(message, sent),
 		};
-
-		// The bank took the TAN for the payment without objection and received the order:
-		// that is all some banks send once the order is approved (observed at DKB: 0010 to
-		// the HKTAN of the status query, never 0020), and the order executes
-		if (
-			(kind === 'approval' || kind === 'statusQuery') &&
-			this.submissions > 0 &&
-			!this.current.contradicts &&
-			answers.some((answer) => answer.role === 'tan' && answer.code === RECEIVED)
-		) {
-			this.executed = true;
-		}
 	}
 
 	/**
@@ -408,7 +415,7 @@ export class TransferEvidence {
 						`The bank reported the transfer as executed, but its other answers contradict that; see bankAnswers. ${CHECK_ACCOUNT}`,
 						true,
 					)
-				: { status: 'accepted', confirmed: this.confirmed };
+				: { status: 'accepted', confirmed: true };
 		}
 
 		const reason =
@@ -442,6 +449,10 @@ export class TransferEvidence {
 		}
 
 		if (proposal === 'none') {
+			if (current?.acknowledged && this.submissions > 0) {
+				return { status: 'accepted', confirmed: false };
+			}
+
 			return failed(
 				allowance
 					? `The bank ${allowance}, but did not confirm that it executed it. ${CHECK_ACCOUNT}`
@@ -524,6 +535,29 @@ function roleOf(segment: Segment): AnswerRole {
 	}
 
 	return ROLES[segment.header.segId] ?? 'message';
+}
+
+/**
+ * Whether the answer belongs to the TAN message or status query sent: a status query needs
+ * its HITAN S, and a HITAN must not name another segment or another order
+ */
+function answersTanOf(message: Message, sent: SentMessage | undefined): boolean {
+	if (sent?.kind !== 'approval' && sent?.kind !== 'statusQuery') {
+		return false;
+	}
+
+	const hitan = message.findSegment<HITANSegment>(HITAN.Id);
+
+	if (!hitan) {
+		return sent.kind === 'approval';
+	}
+
+	const { refSegNr } = hitan.header;
+	return (
+		(sent.kind === 'approval' || hitan.tanProcess === TanProcess.Status) &&
+		(refSegNr === undefined || sent.segments.get(refSegNr)?.role === 'tan') &&
+		(!hitan.orderReference || hitan.orderReference === sent.orderRef)
+	);
 }
 
 function failed(reason: string, uncertain: boolean): Outcome {

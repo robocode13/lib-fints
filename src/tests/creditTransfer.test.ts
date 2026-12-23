@@ -1469,14 +1469,83 @@ describe('FinTSClient SEPA credit transfer', () => {
 				expected: { success: false, outcomeUncertain: false },
 				reason: /3958/,
 			},
-			'0010 to the HKTAN once the decoupled approval is given (DKB)': {
+			'0010 to the status query (DKB)': {
+				decoupled: true,
+				answers: [matchWithTan(), answer(OK, hirms(3, RECEIVED), hitan('TAN-REF-1', 'S', 3))],
+				next: 'tan',
+				expected: { success: true, outcomeUncertain: false, executionConfirmed: false },
+			},
+			'0010 to the status query sent with HKVPA': {
 				decoupled: true,
 				answers: [
 					answer(OK, hirms(5, TAN_REQUIRED), hivppSingle('RCVC'), hitan()),
-					answer(OK, hirms(4, RECEIVED), hitan('TAN-REF-1', 'S')),
+					answer(OK, hirms(4, RECEIVED), hitan('TAN-REF-1', 'S', 4)),
 				],
 				next: 'tan',
 				expected: { success: true, outcomeUncertain: false, executionConfirmed: false },
+			},
+			'0010 to the status query with another TAN required (3918)': {
+				decoupled: true,
+				answers: [
+					matchWithTan(),
+					answer(
+						OK,
+						hirms(3, RECEIVED, '3918::Weitere TAN erforderlich.'),
+						hitan('TAN-REF-1', 'S', 3),
+					),
+				],
+				next: 'tan',
+				expected: { success: false, outcomeUncertain: true },
+			},
+			'0010 to the status query with another payee check result': {
+				decoupled: true,
+				answers: [
+					matchWithTan(),
+					answer(OK, hirms(3, RECEIVED), hivppSingle('RVNM'), hitan('TAN-REF-1', 'S', 3)),
+				],
+				next: 'tan',
+				expected: { success: false, outcomeUncertain: true },
+			},
+			'0010 to the status query without HITAN': {
+				decoupled: true,
+				answers: [matchWithTan(), answer(OK, hirms(3, RECEIVED))],
+				next: 'tan',
+				expected: { success: false, outcomeUncertain: true },
+			},
+			'0010 to the status query with HITAN of another process': {
+				decoupled: true,
+				answers: [matchWithTan(), answer(OK, hirms(3, RECEIVED), hitan('TAN-REF-1', '4', 3))],
+				next: 'tan',
+				expected: { success: false, outcomeUncertain: true },
+			},
+			'0010 to the status query with HITAN for another order': {
+				decoupled: true,
+				answers: [matchWithTan(), answer(OK, hirms(3, RECEIVED), hitan('TAN-REF-2', 'S', 3))],
+				next: 'tan',
+				expected: { success: false, outcomeUncertain: true },
+			},
+			'0010 to a TAN (process 2)': {
+				answers: [matchWithTan(), answer(OK, hirms(3, RECEIVED), hitan('TAN-REF-1', '2', 3))],
+				next: 'tan',
+				expected: { success: true, outcomeUncertain: false, executionConfirmed: false },
+			},
+			'0010 to a TAN (process 2) without HITAN': {
+				answers: [matchWithTan(), answer(OK, hirms(3, RECEIVED))],
+				next: 'tan',
+				expected: { success: true, outcomeUncertain: false, executionConfirmed: false },
+			},
+			'0010 to a TAN (process 2) with another TAN required (3918)': {
+				answers: [
+					matchWithTan(),
+					answer(OK, hirms(3, RECEIVED, '3918::Weitere TAN erforderlich.')),
+				],
+				next: 'tan',
+				expected: { success: false, outcomeUncertain: true },
+			},
+			'0010 to a TAN (process 2) with HITAN for another order': {
+				answers: [matchWithTan(), answer(OK, hirms(3, RECEIVED), hitan('TAN-REF-2', '2', 3))],
+				next: 'tan',
+				expected: { success: false, outcomeUncertain: true },
 			},
 			'a TAN answered with 3040 alone': {
 				answers: [matchWithTan(), answer(WARNINGS, hirms(3, '3040::Weitere Informationen.:MORE'))],

@@ -47,11 +47,11 @@ interface TransferResponseFields extends ClientResponse {
 
 /**
  * The bank accepted the step: the transfer waits for a decision (`requiresVopConfirmation`)
- * or a TAN (`requiresTan`), or, with neither flag, the bank has the transfer and executes it
- * @property executionConfirmed the bank said it executed the transfer (0020). False for a
- * transfer that waits for a decision or a TAN, and for one the bank only acknowledged after
- * the TAN (0010), as DKB does: it executes the order without saying so, so look for the
- * `endToEndId` in the statements to see it.
+ * or a TAN (`requiresTan`), or, with neither flag, the bank executed or acknowledged it
+ * @property executionConfirmed the bank said it executed the transfer (0020, or 3091 with
+ * 3076). False for a transfer that waits for a decision or a TAN, and for one the bank only
+ * acknowledged after the TAN (0010), as DKB does: don't send it again, but check the account
+ * before treating it as paid.
  */
 export interface TransferAccepted extends TransferResponseFields {
 	success: true;
