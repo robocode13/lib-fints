@@ -37,6 +37,6 @@ export class HKCCS extends SegmentDefinition {
 	elements = [
 		new InternationalAccountGroup('account', 1, 1),
 		new AlphaNumeric('sepaDescriptor', 1, 1, 256),
-		new Binary('sepaPainMessage', 1, 1),
+		new Binary('sepaPainMessage', 1, 1).sensitive(),
 	];
 }
