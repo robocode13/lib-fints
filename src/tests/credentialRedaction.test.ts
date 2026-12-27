@@ -116,6 +116,15 @@ describe('payment documents in debug output', () => {
 		expect(text).not.toContain('Erika Musterfrau');
 	});
 
+	it('the readable response text does not show the payee name of a close match', () => {
+		const text = Message.decode(
+			"HNHBK:1:3+000000000000+300+0+1'HIVPP:3:1:3+@4@VOP1+++++DE02100100100006820101::Erika Musterfrau::RVMC'HNHBS:4:1+1'",
+		).toString(true);
+		expect(text).toContain('closeMatchName: ***');
+		expect(text).toContain('result: RVMC');
+		expect(text).not.toContain('Erika Musterfrau');
+	});
+
 	it('debug output shows neither document', async () => {
 		const response = `HNHBK:1:3+000000000000+300+0+1'HIRMG:2:2+0010::Nachricht entgegengenommen.'${checkResult}HNHBS:4:1+1'`;
 		vi.stubGlobal(
