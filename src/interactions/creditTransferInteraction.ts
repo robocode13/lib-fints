@@ -47,10 +47,15 @@ interface TransferResponseFields extends ClientResponse {
 
 /**
  * The bank accepted the step: the transfer waits for a decision (`requiresVopConfirmation`)
- * or a TAN (`requiresTan`), or, with neither flag, the bank executed it
+ * or a TAN (`requiresTan`), or, with neither flag, the bank executed or acknowledged it
+ * @property executionConfirmed the bank said it executed the transfer (0020, or 3091 with
+ * 3076). False for a transfer that waits for a decision or a TAN, and for one the bank only
+ * acknowledged after the TAN (0010), as DKB does: don't send it again, but check the account
+ * before treating it as paid.
  */
 export interface TransferAccepted extends TransferResponseFields {
 	success: true;
+	executionConfirmed: boolean;
 	outcomeUncertain: false;
 	retrySafe: false;
 }
@@ -96,9 +101,12 @@ export type TransferDetails = Omit<
 		Pick<TransferResponseFields, 'success' | 'failureReason' | 'outcomeUncertain' | 'retrySafe'>
 	>;
 
-export function acceptedTransfer(details: TransferDetails): TransferAccepted {
+export function acceptedTransfer(
+	details: TransferDetails,
+	executionConfirmed = false,
+): TransferAccepted {
 	const { failureReason: _reason, ...rest } = details;
-	return { ...rest, success: true, outcomeUncertain: false, retrySafe: false };
+	return { ...rest, success: true, executionConfirmed, outcomeUncertain: false, retrySafe: false };
 }
 
 /** @param uncertain whether the bank may have executed the transfer all the same */
@@ -627,7 +635,10 @@ abstract class TransferOrderInteraction extends CustomerOrderInteraction {
 				: outcome.status === 'poll'
 					? 'polling'
 					: 'accepted';
-		return acceptedTransfer(this.details(withoutTan(base), outcome.status === 'confirmation'));
+		return acceptedTransfer(
+			this.details(withoutTan(base), outcome.status === 'confirmation'),
+			outcome.status === 'accepted' && outcome.confirmed,
+		);
 	}
 
 	private details(base: ClientResponse, requiresVopConfirmation = false): TransferDetails {
