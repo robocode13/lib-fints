@@ -1,20 +1,24 @@
 import { TanProcess } from '../codes.js';
 import type { CustomerMessage, Message } from '../message.js';
 import type { Segment } from '../segment.js';
+import { HIIPZ, type HIIPZSegment } from '../segments/HIIPZ.js';
 import { type Answer, HIRMG, type HIRMGSegment } from '../segments/HIRMG.js';
 import { HIRMS, type HIRMSSegment } from '../segments/HIRMS.js';
 import { HITAN, type HITANSegment } from '../segments/HITAN.js';
 import { HKCCS } from '../segments/HKCCS.js';
+import { HKIPZ } from '../segments/HKIPZ.js';
 import { HKTAN, type HKTANSegment } from '../segments/HKTAN.js';
 import { HKVPA } from '../segments/HKVPA.js';
 import { HKVPP } from '../segments/HKVPP.js';
 import { HNHBK, type HNHBKSegment } from '../segments/HNHBK.js';
 
+import { instantTransferStatus } from './instantTransferStatusInteraction.js';
+
 /**
- * What a bank answer to a message of a transfer is about: the payment (HKCCS), the payee
- * check (HKVPP, and an HKTAN for it), the authorisation of its result (HKVPA), the TAN
- * for the payment (HKTAN), or the message as a whole (HIRMG, and HIRMS to any other
- * segment)
+ * What a bank answer to a message of a transfer is about: the payment (HKCCS; here and
+ * below also HKIPZ, an instant one), the payee check (HKVPP, and an HKTAN for it), the
+ * authorisation of its result (HKVPA), the TAN for the payment (HKTAN), or the message as a
+ * whole (HIRMG, and HIRMS to any other segment)
  */
 type AnswerRole = 'payment' | 'check' | 'authorization' | 'tan' | 'message';
 
@@ -93,6 +97,8 @@ const APPROVAL_VOIDED = 3945;
 const APPROVAL_UNSUPPORTED = 3958;
 /** A decoupled approval is under way (3955) or still outstanding (3956) */
 const APPROVAL_PENDING = [3955, 3956];
+/** The approval was given in the app (seen at an Atruvia bank) */
+const APPROVAL_GIVEN = 900;
 /** The bank is not done with the order: 3040 more to come, 3093 the check is still running */
 const PENDING = [3040, 3093];
 /** 9000: the status of the order is indifferent */
@@ -104,8 +110,15 @@ const DUPLICATE = 9390;
 /** "Auftrag existiert nicht bzw. wurde bereits ausgeführt" to HKVPA (DK VoP C.10.7.1.2) */
 const ORDER_UNKNOWN_OR_EXECUTED = 9210;
 
+/**
+ * To an instant order (HKIPZ, C.10.2.9.1): it failed (3001), its status has to be asked for
+ * (HKIPS, 3045), or the account has to be checked (3046)
+ */
+const INSTANT_UNSETTLED = [3001, 3045, 3046];
+
 const ROLES: Record<string, AnswerRole> = {
 	[HKCCS.Id]: 'payment',
+	[HKIPZ.Id]: 'payment',
 	[HKVPP.Id]: 'check',
 	[HKVPA.Id]: 'authorization',
 };
@@ -122,7 +135,8 @@ const ROLES: Record<string, AnswerRole> = {
  *
  * The decision is fixed:
  * 1. Execution of the payment (0020 to it, or 3091 with 3076 in the answer to the order)
- *    means executed; if the same answer contradicts it, uncertain.
+ *    means executed; if the same answer contradicts it, for an instant order also with
+ *    3001, 3045, 3046 or a status of a rejected order (HIIPZ), uncertain.
  * 2. An error ends the transfer: uncertain while anything allows that the bank executes
  *    the payment (a receipt, 3070, a hold, an open approval, an authorisation sent, the
  *    waiver pair, a duplicate, an HKVPA rejection that admits execution) or with 9000,
@@ -141,6 +155,7 @@ export class TransferEvidence {
 	private readonly sent: SentMessage[] = [];
 	private current?: CurrentAnswer;
 	private submissions = 0;
+	private instant = false;
 	private continuations = 0;
 	/** Whether the decision offered a confirmation that has not been sent yet */
 	private offered = false;
@@ -176,22 +191,25 @@ export class TransferEvidence {
 		const hktan = segments.find((segment) => segment.header.segId === HKTAN.Id) as
 			| HKTANSegment
 			| undefined;
-		const kind: MessageKind = has(HKCCS.Id)
-			? has(HKVPA.Id)
-				? 'continuation'
-				: 'submission'
-			: hktan?.tanProcess === TanProcess.Process2
-				? 'approval'
-				: hktan?.tanProcess === TanProcess.Status
-					? 'statusQuery'
-					: has(HKVPP.Id)
-						? 'poll'
-						: has(HKVPA.Id)
-							? 'authorization'
-							: 'other';
+		const instant = has(HKIPZ.Id);
+		const kind: MessageKind =
+			has(HKCCS.Id) || instant
+				? has(HKVPA.Id)
+					? 'continuation'
+					: 'submission'
+				: hktan?.tanProcess === TanProcess.Process2
+					? 'approval'
+					: hktan?.tanProcess === TanProcess.Status
+						? 'statusQuery'
+						: has(HKVPP.Id)
+							? 'poll'
+							: has(HKVPA.Id)
+								? 'authorization'
+								: 'other';
 
 		if (kind === 'submission' || kind === 'continuation') {
 			this.admit(kind);
+			this.instant = instant;
 		}
 
 		this.sent.push({
@@ -329,6 +347,12 @@ export class TransferEvidence {
 			this.approvalOpen = true;
 		}
 
+		// Given, the approval is no longer open, but the bank has it and may execute the order
+		if (codes.includes(APPROVAL_GIVEN)) {
+			this.approvalOpen = false;
+			this.authorized = true;
+		}
+
 		// A failed status query says nothing about the approval; a refused TAN closes it
 		if (
 			codes.includes(APPROVAL_VOIDED) ||
@@ -346,13 +370,17 @@ export class TransferEvidence {
 		const contradicts =
 			!!unreadable ||
 			tanRequested ||
+			message
+				.findAllSegments<HIIPZSegment>(HIIPZ.Id)
+				.some((hiipz) => instantTransferStatus(hiipz.status) === 'rejected') ||
 			codes.some(
 				(code) =>
 					code >= STATUS_INDIFFERENT ||
 					code === APPROVAL_VOIDED ||
 					code === APPROVAL_UNSUPPORTED ||
 					APPROVAL_PENDING.includes(code) ||
-					PENDING.includes(code),
+					PENDING.includes(code) ||
+					(this.instant && INSTANT_UNSETTLED.includes(code)),
 			);
 
 		this.current = {
@@ -363,7 +391,10 @@ export class TransferEvidence {
 			unreadable,
 			rejected,
 			contradicts,
+			// Of an instant transfer the bank tells the outcome when asked (HKIPS), so an
+			// acknowledgement is not enough
 			acknowledged:
+				!this.instant &&
 				!contradicts &&
 				!codes.includes(ANOTHER_TAN_REQUIRED) &&
 				answers.some((answer) => answer.role === 'tan' && answer.code === RECEIVED) &&

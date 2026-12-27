@@ -103,6 +103,11 @@ export type CreditTransfer = {
 	 * the UPD is used.
 	 */
 	debtorName?: string;
+	/**
+	 * Send it as a SEPA instant credit transfer (HKIPZ), which reaches the payee within
+	 * seconds or is rejected; see `FinTSClient.canTransfer(account, true)`
+	 */
+	instant?: boolean;
 };
 
 /**
@@ -115,14 +120,14 @@ export type Pain001Debtor = {
 };
 
 /**
- * A pain.001 document ready for HKCCS
+ * A pain.001 document ready for HKCCS or HKIPZ
  */
 export type Pain001Message = {
-	/** The schema URN, HKCCS's SEPA descriptor */
+	/** The schema URN, the order's SEPA descriptor */
 	descriptor: string;
 	/** The document as text */
 	xml: string;
-	/** The document's UTF-8 bytes, one character per byte, as HKCCS carries it */
+	/** The document's UTF-8 bytes, one character per byte, as the order carries it */
 	bytes: string;
 	messageId: string;
 	/** The reference of the document's one payment information block (PmtInfId) */
@@ -313,7 +318,7 @@ export function buildPain001(
 		'<PmtMtd>TRF</PmtMtd>' +
 		'<NbOfTxs>1</NbOfTxs>' +
 		`<CtrlSum>${amount}</CtrlSum>` +
-		'<PmtTpInf><SvcLvl><Cd>SEPA</Cd></SvcLvl></PmtTpInf>' +
+		`<PmtTpInf><SvcLvl><Cd>SEPA</Cd></SvcLvl>${transfer.instant ? '<LclInstrm><Cd>INST</Cd></LclInstrm>' : ''}</PmtTpInf>` +
 		(isV09
 			? `<ReqdExctnDt><Dt>${EXECUTE_IMMEDIATELY}</Dt></ReqdExctnDt>`
 			: `<ReqdExctnDt>${EXECUTE_IMMEDIATELY}</ReqdExctnDt>`) +

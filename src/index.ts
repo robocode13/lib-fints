@@ -29,6 +29,10 @@ export type {
 	ElectronicStatementOptions,
 	ElectronicStatementResponse,
 } from './interactions/electronicStatementInteraction.js';
+export type {
+	InstantTransferStatus,
+	InstantTransferStatusResponse,
+} from './interactions/instantTransferStatusInteraction.js';
 export type { PortfolioResponse } from './interactions/portfolioInteraction.js';
 export * from './message.js';
 export * from './mt535parser.js';
@@ -53,6 +57,7 @@ export {
 export * from './rawDocument.js';
 export * from './responseError.js';
 export * from './segment.js';
+export type { HIIPSSParameter } from './segments/HIIPSS.js';
 export { StatementFormat } from './segments/HKEKA.js';
 export * from './statement.js';
 export * from './upd.js';

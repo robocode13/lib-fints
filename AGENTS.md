@@ -28,4 +28,4 @@ Vitest, files `src/tests/*.test.ts`. Mock the HTTP boundary (`vi.mock('../httpCl
 
 ## Scope
 
-FinTS 3.0, PIN/TAN, read-only operations (balances, statements, portfolios, credit cards), except the SEPA credit transfer (HKCCS with Verification of Payee), the only order that can move money: it must keep returning the VoP result to the caller before the transfer can be executed, and fail closed on unexpected answers. Payment transactions are a deliberate write-capability boundary; adding another one changes the README's scope statement explicitly.
+FinTS 3.0, PIN/TAN, read-only operations (balances, statements, portfolios, credit cards), except the SEPA credit transfer (HKCCS, or HKIPZ when instant, with Verification of Payee), the only order that can move money: it must keep returning the VoP result to the caller before the transfer can be executed, and fail closed on unexpected answers. Payment transactions are a deliberate write-capability boundary; adding another one changes the README's scope statement explicitly.
