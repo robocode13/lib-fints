@@ -144,7 +144,7 @@ For chipTAN methods the bank sends the challenge data for the TAN generator in t
 
 ### SEPA credit transfers
 
-> **Pre-release.** Transfers are in the beta `1.8.0-beta.1` and not in the stable release yet. Install them with `npm i lib-fints@beta`. They have run live against four banks only (see the end of this section), so test with a small amount first.
+> **Pre-release.** Transfers are in the beta `1.8.0-beta.2` and not in the stable release yet. Install them with `npm i lib-fints@beta`. They have run live against four banks only (see the end of this section), so test with a small amount first.
 
 Until transfers were added, this library only read data from the bank. Three methods change that: `transfer()` starts a payment, and its first call can already be final, because a bank may execute the transfer without asking for a confirmation or a TAN; `confirmTransfer()` and `transferWithTan()` can authorise a payment that is pending. All other methods only read, so an application that never calls these three never sends an order that moves money.
 
