@@ -60,7 +60,7 @@ export class HIVPP extends SegmentDefinition {
 			[
 				new AlphaNumeric('iban', 1, 1, 34),
 				new AlphaNumeric('ibanAdditionalInfo', 0, 1, 140),
-				new AlphaNumeric('closeMatchName', 0, 1, 140),
+				new AlphaNumeric('closeMatchName', 0, 1, 140).sensitive(),
 				new AlphaNumeric('otherIdentification', 0, 1, 256),
 				new AlphaNumeric('result', 1, 1, 4),
 				new AlphaNumeric('notApplicableReason', 0, 1, 256),
